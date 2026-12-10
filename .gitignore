@@ -1,0 +1,36 @@
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Experiment outputs, checkpoints, logs, and rendered media
+runs/
+outputs/
+logs/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.mp4
+*.avi
+*.gif
+events.out.tfevents.*
+
+# Local thesis drafts & reference PDFs (kept locally on disk, excluded from Git)
+*.docx
+*.doc
+*.pdf
+~$*
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,109 @@
+<mujoco model="otter_usv_berthing_demo">
+  <!--
+    无人船自主靠泊 3D 交互演示样例 (可直接拖入 mujoco.viewer 窗口体验)
+    操作方法：
+      1. 将本文件直接用鼠标拖入已打开的 MuJoCo Viewer 窗口；
+      2. 展开右侧面板最下方的 "Control" 栏：
+         - 拉动 left_thruster / right_thruster 即可控制左右螺旋桨推力（差速转向、前进、倒车）；
+         - 拉动 wave_lateral_disturbance 可模拟横向海浪/海流侧推力，体验欠驱动船在横浪下的靠泊难度！
+      3. 在左侧面板 "Rendering" -> "Camera" 中可切换全局俯视视角与 "ship_chase_cam" 船尾跟随视角。
+    注：为方便纯窗口无 Python 代码直接开船体验，此处用关节线性阻尼近似静水水阻力；
+        后续正式训练将由 Python 实时注入精确 Fossen 非线性水动力与随机波浪谱载荷。
+  -->
+
+  <compiler angle="degree"/>
+  <option timestep="0.01" gravity="0 0 -9.81" integrator="RK4"/>
+
+  <statistic center="-4.5 0 0.3" extent="11.5"/>
+
+  <visual>
+    <global azimuth="140" elevation="-28" offwidth="1600" offheight="900"/>
+    <headlight ambient="0.35 0.38 0.42" diffuse="0.75 0.78 0.82" specular="0.25 0.25 0.25"/>
+    <rgba haze="0.72 0.84 0.94 1"/>
+  </visual>
+
+  <asset>
+    <!-- 海面棋盘格纹理：提供清晰的运动视觉参照 -->
+    <texture name="sky_tex" type="skybox" builtin="gradient" rgb1="0.68 0.84 0.96" rgb2="0.90 0.95 0.99" width="512" height="512"/>
+    <texture name="water_tex" type="2d" builtin="checker" rgb1="0.09 0.29 0.45" rgb2="0.12 0.35 0.53" width="512" height="512" mark="edge" markrgb="0.18 0.44 0.62"/>
+    <material name="water_mat" texture="water_tex" texrepeat="2 2" texuniform="true" reflectance="0.18" shininess="0.6"/>
+    <material name="dock_concrete" rgba="0.56 0.58 0.60 1" shininess="0.1"/>
+    <material name="rubber_fender" rgba="0.95 0.62 0.08 1" shininess="0.3"/>
+    <material name="target_zone_mat" rgba="0.15 0.82 0.45 0.35"/>
+    <material name="hull_yellow" rgba="0.96 0.76 0.12 1" shininess="0.5"/>
+    <material name="hull_dark" rgba="0.18 0.20 0.23 1" shininess="0.4"/>
+    <material name="bow_marker" rgba="0.92 0.24 0.18 1" shininess="0.5"/>
+  </asset>
+
+  <worldbody>
+    <light name="sun" directional="true" pos="-4 -6 12" dir="0.3 0.4 -1" diffuse="0.85 0.85 0.82" castshadow="true"/>
+    <camera name="harbor_overview" pos="-13.5 -10.5 8.2" xyaxes="0.62 -0.78 0 0.40 0.32 0.86"/>
+
+    <!-- 水面视觉平面 (不参与刚体碰撞，仅作水面显示) -->
+    <geom name="sea_surface" type="plane" pos="0 0 0" size="30 30 0.1" material="water_mat" contype="0" conaffinity="0"/>
+
+    <!-- 目标泊位停靠绿色引导框 (宽 1.6m, 长 2.4m, 中心在 x=0, y=0) -->
+    <geom name="berth_target_box" type="box" pos="0 0 0.01" size="1.2 0.8 0.005" material="target_zone_mat" contype="0" conaffinity="0"/>
+
+    <!-- ==================== U 型码头泊位与弹性橡胶防撞护舷 ==================== -->
+    <body name="dock_structure" pos="0 0 0">
+      <!-- 码头混凝土刚性主体 (开口朝 -X 方向迎接无人船进坞) -->
+      <geom name="dock_end_wall"   type="box" pos="2.05 0 0.32"    size="0.45 2.45 0.35" material="dock_concrete"/>
+      <geom name="dock_left_pier"  type="box" pos="0.0  1.85 0.32" size="1.60 0.60 0.35" material="dock_concrete"/>
+      <geom name="dock_right_pier" type="box" pos="0.0 -1.85 0.32" size="1.60 0.60 0.35" material="dock_concrete"/>
+      <!-- 码头系缆桩装饰 -->
+      <geom name="bollard_1" type="cylinder" pos="1.85  1.65 0.75" size="0.08 0.10" material="hull_dark" contype="0" conaffinity="0"/>
+      <geom name="bollard_2" type="cylinder" pos="1.85 -1.65 0.75" size="0.08 0.10" material="hull_dark" contype="0" conaffinity="0"/>
+      <geom name="bollard_3" type="cylinder" pos="-1.2  1.85 0.75" size="0.08 0.10" material="hull_dark" contype="0" conaffinity="0"/>
+      <geom name="bollard_4" type="cylinder" pos="-1.2 -1.85 0.75" size="0.08 0.10" material="hull_dark" contype="0" conaffinity="0"/>
+
+      <!-- 橙黄色高弹性橡胶护舷 (solref 设定柔和缓冲接触: 时间常数 0.08s, 阻尼比 0.85) -->
+      <geom name="fender_end"        type="capsule" fromto="1.52 -1.10 0.18  1.52  1.10 0.18" size="0.11" material="rubber_fender" solref="0.08 0.85" solimp="0.85 0.95 0.01"/>
+      <geom name="fender_left_side"  type="capsule" fromto="-1.45 1.18 0.18  1.38  1.18 0.18" size="0.11" material="rubber_fender" solref="0.08 0.85" solimp="0.85 0.95 0.01"/>
+      <geom name="fender_right_side" type="capsule" fromto="-1.45 -1.18 0.18 1.38 -1.18 0.18" size="0.11" material="rubber_fender" solref="0.08 0.85" solimp="0.85 0.95 0.01"/>
+      <!-- 坞口喇叭形防撞导向护舷 -->
+      <geom name="fender_entry_L"    type="sphere"  pos="-1.58  1.26 0.18" size="0.14" material="rubber_fender" solref="0.08 0.85"/>
+      <geom name="fender_entry_R"    type="sphere"  pos="-1.58 -1.26 0.18" size="0.14" material="rubber_fender" solref="0.08 0.85"/>
+    </body>
+
+    <!-- ==================== 双体双桨无人船 (Otter USV 2.0m x 1.08m 基准尺寸) ==================== -->
+    <body name="otter_usv" pos="-8.5 -2.2 0.16">
+      <!-- 水平面 3 自由度关节：纵横平移 + 艏摇旋转 -->
+      <joint name="world_x"   type="slide" axis="1 0 0" damping="78.0"/>
+      <joint name="world_y"   type="slide" axis="0 1 0" damping="125.0"/>
+      <joint name="world_yaw" type="hinge" axis="0 0 1" damping="38.0"/>
+
+      <!-- 船尾第三人称跟随相机 -->
+      <camera name="ship_chase_cam" pos="-3.8 0 1.9" xyaxes="0 -1 0 0.42 0 0.91"/>
+
+      <!-- 等效总质量与转动惯量 (Otter USV 55kg 刚体 + 附加惯量近似) -->
+      <inertial pos="0 0 0" mass="60.5" diaginertia="15.0 25.0 37.1"/>
+
+      <!-- 左右双浮筒 (中心距 y = ±0.395m, 浮筒长 2.0m, 宽 0.25m) -->
+      <geom name="left_pontoon"  type="capsule" fromto="-0.88  0.395 0.0  0.88  0.395 0.0" size="0.125" material="hull_dark"/>
+      <geom name="right_pontoon" type="capsule" fromto="-0.88 -0.395 0.0  0.88 -0.395 0.0" size="0.125" material="hull_dark"/>
+
+      <!-- 中央黄色仪器甲板与船首红标 (方便一眼辨认船头朝向 +X) -->
+      <geom name="main_deck"     type="box" pos="-0.05 0 0.14" size="0.72 0.46 0.05" material="hull_yellow"/>
+      <geom name="lidar_radome"  type="cylinder" pos="0.15 0 0.25" size="0.10 0.06" material="hull_dark" contype="0" conaffinity="0"/>
+      <geom name="bow_indicator" type="box" pos="0.58 0 0.20" size="0.12 0.18 0.03" material="bow_marker" contype="0" conaffinity="0"/>
+
+      <!-- 船尾左右双推进器外观与推力作用点 (力臂 ±0.395m，差速产生转向力矩) -->
+      <geom name="prop_housing_L" type="cylinder" fromto="-1.02  0.395 -0.04  -0.86  0.395 -0.04" size="0.06" material="bow_marker" contype="0" conaffinity="0"/>
+      <geom name="prop_housing_R" type="cylinder" fromto="-1.02 -0.395 -0.04  -0.86 -0.395 -0.04" size="0.06" material="bow_marker" contype="0" conaffinity="0"/>
+      <site name="left_prop_site"  pos="-0.95  0.395 -0.04" size="0.04"/>
+      <site name="right_prop_site" pos="-0.95 -0.395 -0.04" size="0.04"/>
+      <site name="hull_center"     pos="0 0 0" size="0.05"/>
+    </body>
+  </worldbody>
+
+  <!-- ==================== 交互控制滑块 (Viewer 右侧 Control 面板可直接拖动) ==================== -->
+  <actuator>
+    <!-- 左螺旋桨推力 (-60N 倒车 ~ +120N 前进) -->
+    <motor name="left_thruster"  site="left_prop_site"  gear="1 0 0 0 0 0" ctrlrange="-60 120" ctrllimited="true"/>
+    <!-- 右螺旋桨推力 (-60N 倒车 ~ +120N 前进) -->
+    <motor name="right_thruster" site="right_prop_site" gear="1 0 0 0 0 0" ctrlrange="-60 120" ctrllimited="true"/>
+    <!-- 横向波浪/海流扰动模拟滑块 (作用在世界 Y 方向，体验抗横浪靠泊难度) -->
+    <motor name="wave_lateral_disturbance" joint="world_y" gear="1" ctrlrange="-80 80" ctrllimited="true"/>
+  </actuator>
+</mujoco>
