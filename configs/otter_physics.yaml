@@ -86,7 +86,7 @@ berth_and_fenders:
   target_yaw: 0.0          # 目标靠泊航向 (rad)，船头朝 +X
   berth_box_length: 2.40   # 绿色泊位引导框长度 (m)
   berth_box_width: 1.60    # 绿色泊位引导框宽度 (m)
-  fender_solref: [0.08, 0.85]  # 护舷软接触 [timeconst, dampratio]
+  fender_solref: [0.22, 0.85]  # 护舷软接触 [timeconst, dampratio]（priority=1，等效缓冲刚度 ~1.7 kN/m）
   safe_contact_force_n: 150.0  # 安全轻触护舷法向力上限 (N)
   crash_contact_force_n: 400.0 # 判定猛烈撞击的法向力阈值 (N)
   max_safe_tilt_deg: 35.0      # 6-DOF 异常大倾角（横摇或纵摇超过即判失稳终止）

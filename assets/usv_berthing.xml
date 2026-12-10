@@ -36,9 +36,9 @@
             friction="0.50 0.01 0.001" rgba="0.24 0.54 0.90 0.45"/>
     </default>
     <default class="fender_collision">
-      <!-- 橡胶护舷软接触参数：时间常数 0.08 s，阻尼比 0.85，加粗垂直缓冲带适配 6-DOF 波浪起伏 -->
-      <geom group="3" contype="1" conaffinity="1" condim="3"
-            friction="0.45 0.01 0.001" solref="0.08 0.85" solimp="0.85 0.95 0.01"
+      <!-- 橡胶护舷软接触参数：priority=1 防止被刚性船壳默认刚度拉硬；T=0.22s, zeta=0.85 对应真实船用空心橡胶护舷缓冲刚度 -->
+      <geom group="3" contype="1" conaffinity="1" condim="3" priority="1"
+            friction="0.45 0.01 0.001" solref="0.22 0.85" solimp="0.80 0.95 0.02"
             rgba="0.95 0.55 0.12 0.60"/>
     </default>
   </default>
