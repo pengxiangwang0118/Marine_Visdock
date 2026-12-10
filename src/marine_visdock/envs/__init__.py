@@ -1,1 +1,17 @@
-"""模块二：Gymnasium 自主靠泊环境、多目标引导奖励、课程学习与域随机化。"""
+"""Gymnasium 6-DOF 无人船自主靠泊环境导出入口。"""
+
+from marine_visdock.envs.berthing_env import (
+    PRIVILEGED_OBS_DIM,
+    SINGLE_OBS_DIM,
+    USVBerthingEnv,
+    load_berthing_env_config,
+    wrap_angle_rad,
+)
+
+__all__ = [
+    "PRIVILEGED_OBS_DIM",
+    "SINGLE_OBS_DIM",
+    "USVBerthingEnv",
+    "load_berthing_env_config",
+    "wrap_angle_rad",
+]

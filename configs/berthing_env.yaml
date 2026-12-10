@@ -1,0 +1,72 @@
+# 6-DOF 无人船自主靠泊 Gymnasium 训练环境配置文件
+#
+# 奖励设计原则（量级归一化至 O(1~25)，杜绝原地蹭分与 Critic 梯度碾压）：
+#   - 采用光滑椭圆中心线势能 d_guide = hypot(x, 1.6*y)，引导船体在进坞口前自然对中轴线；
+#   - 航行引导采用“势能差（ΔΦ）+ 非正每步代价（<= 0）”，在泊位外停留永远得负分；
+#   - 仅当进入泊位并减速对正停稳时给予保持奖励与终局成功大奖（单局最优回报约 +25~+30）。
+
+env:
+  max_episode_steps: 700         # 单回合最长步数（20 Hz × 35 s = 700 步）
+  history_len: 1                 # Actor 观测历史帧数（静水基线用 1 帧，波浪特权强化学习设为 8~10 帧）
+  domain_randomization: false    # 静水基线先关闭域随机化，波浪阶段开启空载~满载随机化
+  guide_y_scale: 1.6             # 椭圆对中势能横向权重（引导船先回中轴线再平滑入坞）
+
+success_criteria:
+  pos_tol_m: 0.30                # 终端位置误差容限 (m)
+  yaw_tol_deg: 10.0              # 终端航向误差容限 (deg)
+  speed_tol_mps: 0.18            # 终端水平速度容限 (m/s)
+  yaw_rate_tol_radps: 0.18       # 终端艏摇角速度容限 (rad/s)
+  hold_duration_s: 1.5           # 须在泊位内连续停稳保持时间 (s) -> 30 步
+
+safety_limits:
+  dock_crash_force_n: 25.0       # 混凝土码头碰撞即判猛烈撞击的法向力阈值 (N)
+  fender_safe_force_n: 150.0     # 橡胶护舷允许轻触的安全上限 (N)
+  fender_crash_force_n: 400.0    # 橡胶护舷猛烈撞击终止阈值 (N)
+  max_tilt_deg: 35.0             # 6-DOF 最大安全横摇/纵摇倾角 (deg)
+  bounds_x: [-14.0, 3.5]         # 港区 X 方向安全边界 (m)
+  bounds_y: [-9.0, 9.0]          # 港区 Y 方向安全边界 (m)
+  max_radius_m: 15.0             # 距泊位中心最大允许半径 (m)
+
+reward_weights:
+  progress: 1.20                 # 椭圆对中势能差权重（Δd_guide，原地不动严格为 0）
+  heading_pot: 0.60              # 近距航向对准势能差权重（Δ[exp(-d/3)*cos(yaw)]）
+  dist_cost: -0.012              # 距泊位越远每步扣分越多（迫使主动靠近）
+  heading_cost: -0.008           # 偏离参考入坞航向每步扣分
+  near_yaw_cost: -0.015          # 近距（d < 1.8 m）未对正泊位航向扣分
+  near_speed_cost: -0.020        # 近距（d < 1.5 m）高速未减速扣分（主动教会倒车制动）
+  precision_bonus: 0.05          # 泊位极近距（d < 0.75 m）居中+对正+低速精停引导
+  hold_step_bonus: 0.18          # 满足停稳条件期间每步保持奖励
+  success_bonus: 20.0            # 连续停稳达标的大额成功奖励
+  time_penalty: -0.006           # 每步耗时代价（防止磨洋工）
+  action_l2: -0.002              # 推进器推力能耗代价
+  action_smooth: -0.006          # 相邻步动作变化率代价（抑制高频抖动）
+  tilt_penalty: -0.015           # 6-DOF 过大横纵摇倾角平滑惩罚
+  outside_pier_penalty: -0.06    # 绕行至码头外侧死角区域惩罚
+  fender_excess_per_n: -0.003    # 超出护舷安全力 150 N 后的渐进惩罚系数
+  fender_crash_penalty: -10.0    # 护舷猛烈撞击终止惩罚
+  dock_crash_penalty: -10.0      # 撞击混凝土码头终止惩罚
+  capsize_penalty: -10.0         # 6-DOF 翻倾失稳终止惩罚
+  oob_penalty: -10.0             # 驶出港区安全区终止惩罚
+
+curriculum_stages:
+  calm_easy:
+    x_range: [-5.5, -3.2]
+    y_range: [-1.8, 1.8]
+    yaw_range_deg: [-35.0, 35.0]
+    init_u_range: [-0.05, 0.25]
+    init_v_range: [-0.05, 0.05]
+    init_r_range: [-0.05, 0.05]
+  calm_std:
+    x_range: [-7.5, -3.5]
+    y_range: [-3.2, 3.2]
+    yaw_range_deg: [-75.0, 75.0]
+    init_u_range: [-0.10, 0.35]
+    init_v_range: [-0.10, 0.10]
+    init_r_range: [-0.10, 0.10]
+  calm_hard:
+    x_range: [-9.0, -4.0]
+    y_range: [-4.2, 4.2]
+    yaw_range_deg: [-180.0, 180.0]
+    init_u_range: [-0.15, 0.40]
+    init_v_range: [-0.15, 0.15]
+    init_r_range: [-0.15, 0.15]

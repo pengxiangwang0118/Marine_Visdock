@@ -20,7 +20,7 @@ Marine_Visdock/
 ├── configs/                  # YAML 物理参数、海况工况与训练超参数配置
 ├── scripts/                  # 可执行入口脚本（开环验收、训练、评测、录视频、绘图）
 ├── src/marine_visdock/
-│   ├── physics/              # 模块一：Otter USV 3-DOF Fossen 水动力、推进器、波浪/海流与护舷力
+│   ├── physics/              # 模块一：Otter USV 6-DOF Fossen 水动力、推进器、波浪/海流与护舷力
 │   ├── envs/                 # 模块二：Gymnasium 靠泊环境、奖励、课程学习与域随机化
 │   ├── algos/                # 模块三：非对称特权 PPO、普通 PPO 基线与传统制导+PID
 │   ├── eval/                 # 模块四：多海况批量蒙特卡洛评测与统计汇总
