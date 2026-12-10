@@ -1,0 +1,346 @@
+<mujoco model="usv_berthing">
+  <!--
+    正式训练与仿真场景：双体海漂垃圾清洁船（Otter USV 6-DOF 基准）自主靠泊环境
+    自由度与动力学架构：
+      - 船体采用完整 6-DOF <freejoint name="usv_freejoint"/>（nq=7 位姿含四元数, nv=6 速度），
+        支持纵荡/横荡/垂荡（上下起伏）与横摇/纵摇/艏摇全六自由度耦合运动；
+      - 6-DOF Fossen 水动力阻尼、附加质量、静水浮力与稳性回复力矩（G33/G44/G55）、
+        推进器一阶滞后及随机波浪/海流载荷均由 Python 物理模块按 configs/otter_physics.yaml 实时注入；
+    分组分离规范：
+      - Group 2 (class="visual"):    外观网格（双浮筒、履带、穿孔导流口、尾电机舱与中空护罩三叶螺旋桨），零质量零碰撞；
+      - Group 3 (class="collision"): 极简 28 顶点钝圆双浮筒凸包 + 中央连接箱 + 码头/弹性橡胶护舷碰撞体；
+      - Group 4 (site):              左右推力挂钩、船体中心与船首前缘标记点。
+  -->
+
+  <compiler angle="radian" meshdir="meshes" texturedir="textures" autolimits="true"/>
+  <option timestep="0.01" gravity="0 0 -9.81" integrator="RK4"/>
+
+  <statistic center="-3.0 0.0 0.3" extent="9.5"/>
+
+  <visual>
+    <global azimuth="140" elevation="-26" offwidth="1920" offheight="1080"/>
+    <headlight ambient="0.24 0.26 0.29" diffuse="0.32 0.34 0.36" specular="0.12 0.12 0.12"/>
+    <rgba haze="0.78 0.87 0.96 1"/>
+  </visual>
+
+  <default>
+    <default class="visual">
+      <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+    </default>
+    <default class="collision">
+      <geom group="3" contype="1" conaffinity="1" condim="3"
+            friction="0.40 0.01 0.001" rgba="0.16 0.78 0.38 0.55"/>
+    </default>
+    <default class="dock_collision">
+      <geom group="3" contype="1" conaffinity="1" condim="3"
+            friction="0.50 0.01 0.001" rgba="0.24 0.54 0.90 0.45"/>
+    </default>
+    <default class="fender_collision">
+      <!-- 橡胶护舷软接触参数：时间常数 0.08 s，阻尼比 0.85，加粗垂直缓冲带适配 6-DOF 波浪起伏 -->
+      <geom group="3" contype="1" conaffinity="1" condim="3"
+            friction="0.45 0.01 0.001" solref="0.08 0.85" solimp="0.85 0.95 0.01"
+            rgba="0.95 0.55 0.12 0.60"/>
+    </default>
+  </default>
+
+  <asset>
+    <!-- 环境贴图与材质 -->
+    <texture name="sky_tex" type="skybox" builtin="gradient"
+             rgb1="0.62 0.80 0.95" rgb2="0.90 0.95 1.00" width="512" height="512"/>
+    <texture name="water_tex" type="2d" builtin="checker"
+             rgb1="0.09 0.30 0.43" rgb2="0.11 0.34 0.48"
+             mark="edge" markrgb="0.15 0.40 0.55" width="512" height="512"/>
+    <texture name="perforated_metal_tex" type="2d"
+             file="perforated_metal.png" colorspace="sRGB"/>
+
+    <!-- 半透明清澈海水面：既提供清晰运动参照，又可隐约看见水下船底与螺旋桨 -->
+    <material name="water_mat" texture="water_tex" texrepeat="2 2" texuniform="true"
+              rgba="1 1 1 0.82" reflectance="0.12" shininess="0.48"/>
+    <material name="dock_concrete" rgba="0.56 0.58 0.61 1" specular="0.10" shininess="0.10"/>
+    <material name="rubber_fender" rgba="0.94 0.56 0.08 1" specular="0.22" shininess="0.28"/>
+    <material name="target_zone_mat" rgba="0.14 0.78 0.42 0.32"/>
+
+    <!-- 海漂垃圾清洁船视觉材质 -->
+    <material name="hull_white" rgba="0.88 0.90 0.92 1" specular="0.25" shininess="0.35"/>
+    <material name="hull_bottom_red" rgba="0.68 0.20 0.18 1" specular="0.20" shininess="0.30"/>
+    <material name="hull_rubrail_black" rgba="0.12 0.13 0.15 1" specular="0.18" shininess="0.25"/>
+    <material name="conveyor_belt_white" rgba="0.80 0.83 0.86 1" specular="0.12" shininess="0.18"/>
+    <material name="conveyor_slat_dark" rgba="0.24 0.27 0.31 1" specular="0.18" shininess="0.25"/>
+    <material name="intake_perforated_mat" texture="perforated_metal_tex"
+              texrepeat="3 2" texuniform="false" specular="0.35" shininess="0.35"/>
+    <material name="hopper_interior" rgba="0.28 0.31 0.35 1" specular="0.08" shininess="0.12"/>
+    <material name="bumper_grey" rgba="0.48 0.50 0.54 1" specular="0.15" shininess="0.22"/>
+    <material name="sensor_dark" rgba="0.15 0.17 0.20 1" specular="0.35" shininess="0.45"/>
+    <material name="antenna_white" rgba="0.86 0.88 0.91 1" specular="0.20" shininess="0.30"/>
+    <!-- 推进器与电机舱材质 -->
+    <material name="motor_cowl_silver" rgba="0.76 0.79 0.83 1" specular="0.45" shininess="0.55"/>
+    <material name="motor_pod_gunmetal" rgba="0.22 0.25 0.30 1" specular="0.50" shininess="0.60"/>
+    <material name="prop_brass" rgba="0.84 0.63 0.20 1" specular="0.65" shininess="0.78"/>
+
+    <!-- 参数化生成的双体船与船尾推进器网格 -->
+    <mesh name="pontoon_collision" file="pontoon_collision.stl" maxhullvert="64"/>
+    <mesh name="pontoon_bottom_red" file="pontoon_bottom_red.stl"/>
+    <mesh name="pontoon_rubrail_black" file="pontoon_rubrail_black.stl"/>
+    <mesh name="pontoon_upper_white" file="pontoon_upper_white.stl"/>
+    <mesh name="pontoon_aft_cowling_white" file="pontoon_aft_cowling_white.stl"/>
+    <mesh name="outboard_cowl" file="outboard_cowl.stl" inertia="shell"/>
+    <mesh name="thruster_nozzle" file="thruster_nozzle.stl" inertia="shell"/>
+    <mesh name="propeller_3blade" file="propeller_3blade.stl" inertia="shell"/>
+  </asset>
+
+  <worldbody>
+    <light name="sun" directional="true" pos="-4 -6 12" dir="0.40 0.45 -1.0"
+           diffuse="0.62 0.62 0.60" castshadow="true"/>
+    <light name="fill_light" directional="true" pos="6 5 8" dir="-0.5 -0.4 -0.8"
+           diffuse="0.22 0.25 0.28" castshadow="false"/>
+
+    <!-- 全局港口俯视相机 -->
+    <camera name="harbor_overview" pos="-11.5 -8.5 6.8" xyaxes="0.62 -0.78 0 0.38 0.30 0.87"/>
+
+    <!-- 水面视觉平面（z = 0 为基准水线，仅作视觉显示） -->
+    <geom name="sea_surface" class="visual" type="plane"
+          pos="0 0 0" size="35 35 0.1" material="water_mat"/>
+
+    <!-- 目标泊位停靠绿色引导框（长 2.4 m × 宽 1.6 m，中心位于 (0, 0)） -->
+    <geom name="berth_target_box" class="visual" type="box"
+          pos="0 0 0.006" size="1.2 0.8 0.004" material="target_zone_mat"/>
+    <site name="berth_target_site" group="4" type="sphere"
+          pos="0 0 0.06" size="0.08" rgba="0.15 0.85 0.45 0.45"/>
+
+    <!-- ==================== U 型码头泊位与弹性橡胶护舷 ==================== -->
+    <body name="dock_structure" pos="0 0 0">
+      <!-- 视觉层：混凝土泊位主体（开口朝 -X） -->
+      <geom name="dock_end_wall_vis" class="visual" type="box"
+            pos="2.05 0 0.32" size="0.45 2.45 0.35" material="dock_concrete"/>
+      <geom name="dock_left_pier_vis" class="visual" type="box"
+            pos="0.0 1.85 0.32" size="1.60 0.60 0.35" material="dock_concrete"/>
+      <geom name="dock_right_pier_vis" class="visual" type="box"
+            pos="0.0 -1.85 0.32" size="1.60 0.60 0.35" material="dock_concrete"/>
+      <!-- 视觉层：码头系缆桩 -->
+      <geom name="bollard_1_vis" class="visual" type="cylinder"
+            pos="1.85 1.65 0.75" size="0.08 0.10" material="sensor_dark"/>
+      <geom name="bollard_2_vis" class="visual" type="cylinder"
+            pos="1.85 -1.65 0.75" size="0.08 0.10" material="sensor_dark"/>
+      <geom name="bollard_3_vis" class="visual" type="cylinder"
+            pos="-1.20 1.85 0.75" size="0.08 0.10" material="sensor_dark"/>
+      <geom name="bollard_4_vis" class="visual" type="cylinder"
+            pos="-1.20 -1.85 0.75" size="0.08 0.10" material="sensor_dark"/>
+      <!-- 视觉层：橙黄色橡胶防撞护舷（半径 0.12 m，中心 z=0.15 m，覆盖 z∈[0.03, 0.27] 适配 6-DOF 起伏） -->
+      <geom name="fender_end_vis" class="visual" type="capsule"
+            fromto="1.52 -1.10 0.15  1.52 1.10 0.15" size="0.12" material="rubber_fender"/>
+      <geom name="fender_left_side_vis" class="visual" type="capsule"
+            fromto="-1.45 1.18 0.15  1.38 1.18 0.15" size="0.12" material="rubber_fender"/>
+      <geom name="fender_right_side_vis" class="visual" type="capsule"
+            fromto="-1.45 -1.18 0.15  1.38 -1.18 0.15" size="0.12" material="rubber_fender"/>
+      <geom name="fender_entry_left_vis" class="visual" type="sphere"
+            pos="-1.58 1.26 0.15" size="0.15" material="rubber_fender"/>
+      <geom name="fender_entry_right_vis" class="visual" type="sphere"
+            pos="-1.58 -1.26 0.15" size="0.15" material="rubber_fender"/>
+
+      <!-- 碰撞层：混凝土泊位与弹性护舷 -->
+      <geom name="dock_end_wall_col" class="dock_collision" type="box"
+            pos="2.05 0 0.32" size="0.45 2.45 0.35"/>
+      <geom name="dock_left_pier_col" class="dock_collision" type="box"
+            pos="0.0 1.85 0.32" size="1.60 0.60 0.35"/>
+      <geom name="dock_right_pier_col" class="dock_collision" type="box"
+            pos="0.0 -1.85 0.32" size="1.60 0.60 0.35"/>
+
+      <geom name="fender_end_col" class="fender_collision" type="capsule"
+            fromto="1.52 -1.10 0.15  1.52 1.10 0.15" size="0.12"/>
+      <geom name="fender_left_side_col" class="fender_collision" type="capsule"
+            fromto="-1.45 1.18 0.15  1.38 1.18 0.15" size="0.12"/>
+      <geom name="fender_right_side_col" class="fender_collision" type="capsule"
+            fromto="-1.45 -1.18 0.15  1.38 -1.18 0.15" size="0.12"/>
+      <geom name="fender_entry_left_col" class="fender_collision" type="sphere"
+            pos="-1.58 1.26 0.15" size="0.15"/>
+      <geom name="fender_entry_right_col" class="fender_collision" type="sphere"
+            pos="-1.58 -1.26 0.15" size="0.15"/>
+    </body>
+
+    <!-- ==================== 6-DOF 双体海漂垃圾清洁船（Otter USV 2.0m x 1.08m 基准） ==================== -->
+    <body name="otter_usv" pos="0 0 0">
+      <!-- 完整 6 自由度关节（位置 x,y,z + 四元数姿态 qw,qx,qy,qz）；全部水动力与浮力由 Python 实时注入 -->
+      <freejoint name="usv_freejoint"/>
+
+      <!-- 船尾第三人称跟随相机 -->
+      <camera name="ship_chase_cam" pos="-3.8 0 1.85" xyaxes="0 -1 0 0.40 0 0.92"/>
+
+      <!-- 显式 6-DOF 刚体惯量基准（空载 55 kg，Fossen otter.py: R44=0.4B, R55=R66=0.25L） -->
+      <inertial pos="0 0 0.08" mass="55.0" diaginertia="10.264 13.75 13.75"/>
+
+      <!-- ===== 1. 简化物理碰撞层（Group 3：钝圆双浮筒凸包 + 中央主体连接箱） ===== -->
+      <geom name="left_pontoon_col" class="collision" type="mesh"
+            mesh="pontoon_collision" pos="0 0.395 0"/>
+      <geom name="right_pontoon_col" class="collision" type="mesh"
+            mesh="pontoon_collision" pos="0 -0.395 0"/>
+      <geom name="central_chassis_col" class="collision" type="box"
+            pos="-0.12 0 0.15" size="0.82 0.25 0.105" rgba="0.18 0.72 0.88 0.50"/>
+
+      <!-- ===== 2. 视觉外观层（Group 2：零质量、零碰撞，还原实拍清洁船特征） ===== -->
+      <!-- 左浮筒 -->
+      <geom name="left_bottom_vis" class="visual" type="mesh"
+            mesh="pontoon_bottom_red" pos="0 0.395 0" material="hull_bottom_red"/>
+      <geom name="left_rubrail_vis" class="visual" type="mesh"
+            mesh="pontoon_rubrail_black" pos="0 0.395 0" material="hull_rubrail_black"/>
+      <geom name="left_upper_vis" class="visual" type="mesh"
+            mesh="pontoon_upper_white" pos="0 0.395 0" material="hull_white"/>
+      <geom name="left_cowling_vis" class="visual" type="mesh"
+            mesh="pontoon_aft_cowling_white" pos="0 0.395 0" material="hull_white"/>
+      <!-- 右浮筒 -->
+      <geom name="right_bottom_vis" class="visual" type="mesh"
+            mesh="pontoon_bottom_red" pos="0 -0.395 0" material="hull_bottom_red"/>
+      <geom name="right_rubrail_vis" class="visual" type="mesh"
+            mesh="pontoon_rubrail_black" pos="0 -0.395 0" material="hull_rubrail_black"/>
+      <geom name="right_upper_vis" class="visual" type="mesh"
+            mesh="pontoon_upper_white" pos="0 -0.395 0" material="hull_white"/>
+      <geom name="right_cowling_vis" class="visual" type="mesh"
+            mesh="pontoon_aft_cowling_white" pos="0 -0.395 0" material="hull_white"/>
+
+      <!-- 船首顶部圆形检修舱盖与防撞角细节 -->
+      <geom name="left_bow_hatch_vis" class="visual" type="cylinder"
+            pos="0.68 0.395 0.257" size="0.085 0.008" material="bumper_grey"/>
+      <geom name="right_bow_hatch_vis" class="visual" type="cylinder"
+            pos="0.68 -0.395 0.257" size="0.085 0.008" material="bumper_grey"/>
+      <geom name="left_bow_bumper_vis" class="visual" type="box"
+            pos="0.97 0.395 0.250" size="0.025 0.048 0.022" material="bumper_grey"/>
+      <geom name="right_bow_bumper_vis" class="visual" type="box"
+            pos="0.97 -0.395 0.250" size="0.025 0.048 0.022" material="bumper_grey"/>
+
+      <!-- 船首内侧八字形穿孔金属导流收集挡板 -->
+      <geom name="intake_wing_left_vis" class="visual" type="box"
+            pos="0.78 0.215 0.095" euler="0.32 0.20 0.26"
+            size="0.16 0.008 0.095" material="intake_perforated_mat"/>
+      <geom name="intake_wing_right_vis" class="visual" type="box"
+            pos="0.78 -0.215 0.095" euler="-0.32 0.20 -0.26"
+            size="0.16 0.008 0.095" material="intake_perforated_mat"/>
+
+      <!-- 中央倾斜式带横向刮板垃圾打捞履带 -->
+      <frame pos="0.34 0 0.195" euler="0 0.3333 0">
+        <geom name="conveyor_bed_vis" class="visual" type="box"
+              pos="0 0 0" size="0.55 0.205 0.020" material="conveyor_belt_white"/>
+        <geom name="conveyor_rail_left_vis" class="visual" type="box"
+              pos="0 0.220 0.022" size="0.56 0.018 0.042" material="hull_white"/>
+        <geom name="conveyor_rail_right_vis" class="visual" type="box"
+              pos="0 -0.220 0.022" size="0.56 0.018 0.042" material="hull_white"/>
+        <geom name="conveyor_slat_1_vis" class="visual" type="box"
+              pos="-0.45 0 0.026" size="0.018 0.200 0.014" material="conveyor_slat_dark"/>
+        <geom name="conveyor_slat_2_vis" class="visual" type="box"
+              pos="-0.30 0 0.026" size="0.018 0.200 0.014" material="conveyor_slat_dark"/>
+        <geom name="conveyor_slat_3_vis" class="visual" type="box"
+              pos="-0.15 0 0.026" size="0.018 0.200 0.014" material="conveyor_slat_dark"/>
+        <geom name="conveyor_slat_4_vis" class="visual" type="box"
+              pos="0.00 0 0.026" size="0.018 0.200 0.014" material="conveyor_slat_dark"/>
+        <geom name="conveyor_slat_5_vis" class="visual" type="box"
+              pos="0.15 0 0.026" size="0.018 0.200 0.014" material="conveyor_slat_dark"/>
+        <geom name="conveyor_slat_6_vis" class="visual" type="box"
+              pos="0.30 0 0.026" size="0.018 0.200 0.014" material="conveyor_slat_dark"/>
+        <geom name="conveyor_slat_7_vis" class="visual" type="box"
+              pos="0.45 0 0.026" size="0.018 0.200 0.014" material="conveyor_slat_dark"/>
+      </frame>
+
+      <!-- 中后部垃圾收集舱与底部连接甲板 -->
+      <geom name="chassis_bridge_vis" class="visual" type="box"
+            pos="-0.16 0 0.10" size="0.78 0.25 0.035" material="hull_rubrail_black"/>
+      <geom name="hopper_floor_vis" class="visual" type="box"
+            pos="-0.55 0 0.16" size="0.37 0.23 0.020" material="hopper_interior"/>
+      <geom name="hopper_back_wall_vis" class="visual" type="box"
+            pos="-0.92 0 0.275" size="0.022 0.25 0.115" material="hull_white"/>
+      <geom name="hopper_left_liner_vis" class="visual" type="box"
+            pos="-0.55 0.24 0.265" size="0.37 0.014 0.11" material="hopper_interior"/>
+      <geom name="hopper_right_liner_vis" class="visual" type="box"
+            pos="-0.55 -0.24 0.265" size="0.37 0.014 0.11" material="hopper_interior"/>
+
+      <!-- 甲板传感器桅杆、探照灯、双 GNSS 天线 -->
+      <geom name="camera_mast_vis" class="visual" type="cylinder"
+            fromto="0.04 0.27 0.34  0.04 0.27 0.59" size="0.014" material="sensor_dark"/>
+      <geom name="camera_head_vis" class="visual" type="box"
+            pos="0.06 0.27 0.60" size="0.042 0.028 0.024" material="sensor_dark"/>
+      <geom name="spotlight_mount_vis" class="visual" type="cylinder"
+            fromto="-0.06 -0.27 0.36  -0.06 -0.27 0.48" size="0.014" material="sensor_dark"/>
+      <geom name="spotlight_head_vis" class="visual" type="cylinder"
+            fromto="-0.10 -0.27 0.49  -0.02 -0.27 0.49" size="0.034" material="sensor_dark"/>
+      <geom name="antenna_left_vis" class="visual" type="cylinder"
+            fromto="-0.68 0.28 0.38  -0.71 0.28 0.70" size="0.008" material="antenna_white"/>
+      <geom name="antenna_right_vis" class="visual" type="cylinder"
+            fromto="-0.68 -0.28 0.38  -0.71 -0.28 0.70" size="0.008" material="antenna_white"/>
+
+      <!-- ===== 船尾左推进器总成（艉板挂架 + 上电机舱罩 + 立柱 + 水下鱼雷电机舱 + 中空导流罩 + 三叶铜桨） ===== -->
+      <frame pos="0 0.395 0">
+        <geom name="left_transom_clamp_vis" class="visual" type="box"
+              pos="-1.020 0 0.165" size="0.026 0.038 0.056" material="sensor_dark"/>
+        <geom name="left_motor_collar_vis" class="visual" type="box"
+              pos="-1.072 0 0.200" size="0.056 0.036 0.022" material="sensor_dark"/>
+        <geom name="left_motor_cowl_vis" class="visual" type="mesh"
+              mesh="outboard_cowl" pos="-1.088 0 0.258" material="motor_cowl_silver"/>
+        <geom name="left_drive_leg_vis" class="visual" type="box"
+              pos="-1.064 0 0.070" size="0.026 0.014 0.128" material="sensor_dark"/>
+        <geom name="left_skeg_fin_vis" class="visual" type="box"
+              pos="-1.058 0 -0.102" size="0.032 0.008 0.028" material="sensor_dark"/>
+        <geom name="left_motor_pod_vis" class="visual" type="capsule"
+              fromto="-1.112 0 -0.055  -0.968 0 -0.055" size="0.032" material="motor_pod_gunmetal"/>
+        <geom name="left_nozzle_bridge_top_vis" class="visual" type="box"
+              pos="-1.104 0 0.022" size="0.044 0.011 0.010" material="sensor_dark"/>
+        <geom name="left_nozzle_bridge_bot_vis" class="visual" type="box"
+              pos="-1.104 0 -0.130" size="0.044 0.011 0.009" material="sensor_dark"/>
+        <geom name="left_prop_shaft_vis" class="visual" type="cylinder"
+              fromto="-1.158 0 -0.055  -1.105 0 -0.055" size="0.010" material="prop_brass"/>
+        <geom name="left_nozzle_vis" class="visual" type="mesh"
+              mesh="thruster_nozzle" pos="-1.145 0 -0.055" material="sensor_dark"/>
+        <geom name="left_propeller_vis" class="visual" type="mesh"
+              mesh="propeller_3blade" pos="-1.148 0 -0.055" material="prop_brass"/>
+      </frame>
+
+      <!-- ===== 船尾右推进器总成（与左侧完全镜像对称） ===== -->
+      <frame pos="0 -0.395 0">
+        <geom name="right_transom_clamp_vis" class="visual" type="box"
+              pos="-1.020 0 0.165" size="0.026 0.038 0.056" material="sensor_dark"/>
+        <geom name="right_motor_collar_vis" class="visual" type="box"
+              pos="-1.072 0 0.200" size="0.056 0.036 0.022" material="sensor_dark"/>
+        <geom name="right_motor_cowl_vis" class="visual" type="mesh"
+              mesh="outboard_cowl" pos="-1.088 0 0.258" material="motor_cowl_silver"/>
+        <geom name="right_drive_leg_vis" class="visual" type="box"
+              pos="-1.064 0 0.070" size="0.026 0.014 0.128" material="sensor_dark"/>
+        <geom name="right_skeg_fin_vis" class="visual" type="box"
+              pos="-1.058 0 -0.102" size="0.032 0.008 0.028" material="sensor_dark"/>
+        <geom name="right_motor_pod_vis" class="visual" type="capsule"
+              fromto="-1.112 0 -0.055  -0.968 0 -0.055" size="0.032" material="motor_pod_gunmetal"/>
+        <geom name="right_nozzle_bridge_top_vis" class="visual" type="box"
+              pos="-1.104 0 0.022" size="0.044 0.011 0.010" material="sensor_dark"/>
+        <geom name="right_nozzle_bridge_bot_vis" class="visual" type="box"
+              pos="-1.104 0 -0.130" size="0.044 0.011 0.009" material="sensor_dark"/>
+        <geom name="right_prop_shaft_vis" class="visual" type="cylinder"
+              fromto="-1.158 0 -0.055  -1.105 0 -0.055" size="0.010" material="prop_brass"/>
+        <geom name="right_nozzle_vis" class="visual" type="mesh"
+              mesh="thruster_nozzle" pos="-1.145 0 -0.055" material="sensor_dark"/>
+        <geom name="right_propeller_vis" class="visual" type="mesh"
+              mesh="propeller_3blade" pos="-1.148 0 -0.055" material="prop_brass"/>
+      </frame>
+
+      <!-- ===== 3. 受力作用挂钩与语义标记点（Group 4，正常渲染默认隐藏） ===== -->
+      <site name="left_prop_site" group="4" type="sphere"
+            pos="-1.145 0.395 -0.055" size="0.042" rgba="0.95 0.25 0.25 0.65"/>
+      <site name="right_prop_site" group="4" type="sphere"
+            pos="-1.145 -0.395 -0.055" size="0.042" rgba="0.95 0.25 0.25 0.65"/>
+      <site name="hull_center" group="4" type="sphere"
+            pos="0 0 0.08" size="0.05" rgba="0.15 0.80 0.90 0.55"/>
+      <site name="bow_center_site" group="4" type="sphere"
+            pos="1.00 0 0.14" size="0.042" rgba="0.95 0.80 0.15 0.65"/>
+    </body>
+  </worldbody>
+
+  <!-- ==================== 双桨推力执行器（精确对齐 Otter USV 推力极限） ==================== -->
+  <actuator>
+    <motor name="left_thruster" site="left_prop_site"
+           gear="1 0 0 0 0 0" ctrlrange="-66.71 119.68" ctrllimited="true"/>
+    <motor name="right_thruster" site="right_prop_site"
+           gear="1 0 0 0 0 0" ctrlrange="-66.71 119.68" ctrllimited="true"/>
+  </actuator>
+
+  <keyframe>
+    <!-- 6-DOF 7维 qpos = [x, y, z, qw, qx, qy, qz] -->
+    <!-- 默认入坞起始位姿：(-6.5, -1.6, 0.0)，偏航角 psi = 0.12 rad (6.9 deg) -->
+    <key name="approach_start" qpos="-6.5 -1.6 0.0 0.99820054 0.0 0.0 0.05996401"/>
+    <!-- 精准停稳泊位中心位姿 -->
+    <key name="berthed_center" qpos="0.0 0.0 0.0 1.0 0.0 0.0 0.0"/>
+  </keyframe>
+</mujoco>

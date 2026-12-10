@@ -1,0 +1,102 @@
+# Otter USV（双体海漂垃圾清洁船基准）完整 6-DOF 物理、静水浮力与水动力参数总账本
+#
+# 参数权威来源：
+#   T. I. Fossen (2021). Handbook of Marine Craft Hydrodynamics and Motion Control,
+#   2nd Edition, Wiley. 官方开源实现: cybergalactic/PythonVehicleSimulator (vehicles/otter.py)
+#
+# 坐标系约定：
+#   - MuJoCo 仿真场景采用标准右手 FLU 船体坐标系：
+#       +X 朝船头 (surge u)，+Y 朝左舷 (sway v)，+Z 朝上 (heave w)，
+#       横摇 p 绕 +X，纵摇 q 绕 +Y，艏摇 r 绕 +Z 逆时针为正。
+#   - 6-DOF 状态向量：qpos = [x, y, z, qw, qx, qy, qz]，qvel = [vx, vy, vz, wx, wy, wz]。
+#   - 船体左右对称（y_g = 0），左推进器位于 y = +0.395 m，右推进器位于 y = -0.395 m：
+#       总纵荡推力 tau_u = T_left + T_right
+#       总艏摇力矩 tau_r = (T_right - T_left) * lever_arm
+
+metadata:
+  vessel_name: "Catamaran Surface Debris Cleaning USV (Otter USV 6-DOF Benchmark)"
+  dof_mode: "6-DOF"
+  reference: "T. I. Fossen (2021), Handbook of Marine Craft Hydrodynamics and Motion Control (2nd Ed.), PythonVehicleSimulator/otter.py"
+  coordinate_frame: "MuJoCo FLU (+X bow, +Y port, +Z up)"
+
+simulation:
+  timestep: 0.01           # MuJoCo 物理步长 (s)，100 Hz
+  control_substeps: 5      # 每控制周期含 5 个物理步 -> 控制频率 20 Hz (dt_ctrl = 0.05 s)
+  gravity: 9.81            # 重力加速度 (m/s^2)
+  water_density: 1025.0    # 海水密度 rho (kg/m^3)
+
+geometry:
+  length: 2.00             # 总长 L (m)
+  beam: 1.08               # 总宽 B (m)
+  pontoon_beam: 0.29       # 单浮筒外廓最大宽 (m)（含干舷与防撞条对齐总宽 1.08 m）
+  pontoon_waterline_beam: 0.25  # Fossen otter.py 单浮筒水线宽 B_pont (m)
+  pontoon_y_offset: 0.395  # 浮筒中心线距船体中纵剖面距离 y_pont (m)
+  cw_pont: 0.75            # 单浮筒水线面系数 Cw_pont (-)
+  cb_pont: 0.40            # 单浮筒方形系数 Cb_pont (-)
+  nominal_draft: 0.12      # 基准吃水 T (m)
+
+mass_and_inertia:
+  hull_dry_mass: 55.0      # 船体空载干重 m (kg)，对应清洁船空载出发工况
+  nominal_payload: 10.0    # 基准运行载荷 mp (kg)；满载额定 25.0 kg（对应满载垃圾返航 80 kg）
+  cg_z_flu: 0.08           # 船体等效重心在水线坐标系下的高度 z_g (m)
+  rg_x: 0.0                # 基准重心纵向偏移 (m)（域随机化时随垃圾载荷动态偏移）
+  r44_ratio: 0.40          # 横摇回转半径比 R44 / B = 0.40 -> R44 = 0.432 m
+  r55_ratio: 0.25          # 纵摇回转半径比 R55 / L = 0.25 -> R55 = 0.500 m
+  r66_ratio: 0.25          # 艏摇回转半径比 R66 / L = 0.25 -> R66 = 0.500 m
+  # 基准空载 (55 kg) 刚体主转动惯量：I_xx = 10.264, I_yy = 13.750, I_zz = 13.750 (kg*m^2)
+
+added_mass:
+  # Fossen (2021) otter.py 6-DOF 推荐附加质量比例（正值存储，对应 -X_udot ... -N_rdot）
+  x_udot_ratio: 0.10       # -X_udot = 0.10 * m_hull (= 5.5 kg)
+  y_vdot_ratio: 1.50       # -Y_vdot = 1.50 * m_hull (= 82.5 kg)
+  z_wdot_ratio: 1.00       # -Z_wdot = 1.00 * m_hull (= 55.0 kg)
+  k_pdot_ratio: 0.20       # -K_pdot = 0.20 * I_xx
+  m_qdot_ratio: 0.80       # -M_qdot = 0.80 * I_yy
+  n_rdot_ratio: 1.70       # -N_rdot = 1.70 * I_zz
+
+hydrostatics:
+  # Fossen (2021) Chapter 4 静水浮力与稳性回复刚度（运行时依据总重、水线面面积与 GM 动态计算）
+  # 基准平衡态：z = 0 时浮力恰好平衡总重力 (m + mp) * g，垂荡/横摇/纵摇偏离时产生弹性回复
+  equilibrium_z: 0.0       # 静水平衡水线高度 (m)
+  zeta_heave: 0.35         # 垂荡相对阻尼比（otter.py 基准 0.30，略提至 0.35 抑制撞击弹跳）
+  zeta_roll: 0.30          # 横摇相对阻尼比（otter.py 基准 0.20，略提至 0.30 增强抗横浪稳性）
+  zeta_pitch: 0.45         # 纵摇相对阻尼比（otter.py 基准 0.40）
+
+hydrodynamics:
+  # 水平面 3-DOF 线性阻尼推导参数（完全遵循 otter.py）
+  u_max_mps: 3.0864        # 最大设计航速 U_max = 6 knots = 3.0864 m/s
+  bollard_fwd_kgf: 24.4    # 双桨总最大系柱前推力 (kgf) -> X_u = -24.4 * g / U_max ≈ -77.55 N*s/m
+  t_sway: 1.0              # 横荡衰减时间常数 T_sway (s) -> Y_v = -M_22 / T_sway
+  t_yaw: 1.0               # 艏摇衰减时间常数 T_yaw (s)  -> N_r = -M_66 / T_yaw
+  # 非线性二次阻力参数
+  quad_surge_drag: 12.0    # 二次纵荡阻力系数 X_{u|u|} (N*s^2/m^2)
+  quad_sway_drag: 85.0     # 二次横荡横流阻力系数 Y_{v|v|} (N*s^2/m^2)
+  quad_heave_drag: 120.0   # 二次垂荡阻尼 Z_{w|w|} (N*s^2/m^2)，防止大浪垂荡过冲
+  yaw_nonlinear_factor: 10.0  # Fossen otter.py 非线性艏摇阻尼: -10 * |N_r| * |r| * r
+
+thrusters:
+  lever_arm: 0.395         # 推进器横向力臂 l_y (m)
+  prop_z_offset: -0.055    # 螺旋桨推力中心相对水线的深度 (m)
+  time_constant: 0.10      # 推进器一阶响应滞后时间常数 T_n (s)
+  max_forward_thrust: 119.68   # 单桨最大前推力 (N) = 0.5 * 24.4 * 9.81
+  max_reverse_thrust: -66.71   # 单桨最大倒车推力 (N) = -0.5 * 13.6 * 9.81
+
+berth_and_fenders:
+  target_pos: [0.0, 0.0]   # 目标泊位中心 (x, y) (m)
+  target_yaw: 0.0          # 目标靠泊航向 (rad)，船头朝 +X
+  berth_box_length: 2.40   # 绿色泊位引导框长度 (m)
+  berth_box_width: 1.60    # 绿色泊位引导框宽度 (m)
+  fender_solref: [0.08, 0.85]  # 护舷软接触 [timeconst, dampratio]
+  safe_contact_force_n: 150.0  # 安全轻触护舷法向力上限 (N)
+  crash_contact_force_n: 400.0 # 判定猛烈撞击的法向力阈值 (N)
+  max_safe_tilt_deg: 35.0      # 6-DOF 异常大倾角（横摇或纵摇超过即判失稳终止）
+
+domain_randomization:
+  # 模拟海上垃圾清洁船“空载出发 -> 满载返航”及海况/海生物附着带来的动力学漂移
+  enabled_by_default: false
+  payload_mass_range_kg: [0.0, 25.0]     # 船总重 55 kg（空载）~ 80 kg（满载垃圾）
+  cg_x_shift_range_m: [-0.08, 0.08]      # 垃圾舱满载引起的前后重心偏移 (m)
+  linear_damping_scale: [0.80, 1.25]     # 线性水阻力随机缩放倍率
+  quad_damping_scale: [0.80, 1.25]       # 非线性水阻力随机缩放倍率
+  thruster_gain_scale: [0.90, 1.05]      # 推进器推力效率波动
+  thruster_tau_scale: [0.80, 1.40]       # 电机响应时间常数波动
