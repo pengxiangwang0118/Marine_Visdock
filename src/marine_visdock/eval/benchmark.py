@@ -85,7 +85,7 @@ DEFAULT_MODULE4_METHODS: tuple[MethodSpec, ...] = (
         label="对称 PPO (无特权, 8帧+DR)",
         short="对称 PPO",
         kind="rl",
-        actor_path="runs/wave_sym_ppo_h8_dr/best_actor.pt",
+        actor_path="runs/v2_270w_sym_h8_dr/best_actor.pt",
         color=PUB_COLORS["steel"],
         linestyle="--",
         linewidth=2.0,
@@ -95,7 +95,7 @@ DEFAULT_MODULE4_METHODS: tuple[MethodSpec, ...] = (
         label="消融 1: 去滑窗 (28D+1帧+DR)",
         short="去滑窗\n(H=1)",
         kind="rl",
-        actor_path="runs/wave_priv_ppo_h1_dr/best_actor.pt",
+        actor_path="runs/v2_270w_priv_h1_dr/best_actor.pt",
         color=PUB_COLORS["ochre"],
         linestyle="-.",
         linewidth=1.9,
@@ -105,7 +105,7 @@ DEFAULT_MODULE4_METHODS: tuple[MethodSpec, ...] = (
         label="消融 2: 去域随机 (28D+8帧, 无DR)",
         short="去域随机\n(无DR)",
         kind="rl",
-        actor_path="runs/wave_priv_ppo_h8_nodr/best_actor.pt",
+        actor_path="runs/v2_270w_priv_h8_nodr/best_actor.pt",
         color=PUB_COLORS["plum"],
         linestyle=":",
         linewidth=2.1,
@@ -115,7 +115,7 @@ DEFAULT_MODULE4_METHODS: tuple[MethodSpec, ...] = (
         label="本文 28D 特权 PPO (8帧+DR)",
         short="本文方法\n(28D特权)",
         kind="rl",
-        actor_path="runs/wave_priv_ppo_h8_dr/best_actor.pt",
+        actor_path="runs/v2_270w_priv_h8_dr/best_actor.pt",
         color=PUB_COLORS["teal"],
         linestyle="-",
         linewidth=2.45,
@@ -124,16 +124,16 @@ DEFAULT_MODULE4_METHODS: tuple[MethodSpec, ...] = (
 
 
 OOD_DEGRADED_PLANT_OVERRIDES: dict[str, float] = {
-    # 极限超载 + 重度湿垃圾自由液面 + 严重偏载 + 船底重度海生物附着 + 电池衰弱 + 电机滞后劣化
-    "payload_mass": 35.0,          # 总重 90.0 kg（超出训练上限 80 kg +12.5%）
-    "cg_x": 0.10,                  # 纵向偏载 +10 cm（超训练上限 8 cm）
-    "cg_y": 0.042,                 # 横向偏载 +4.2 cm（超训练上限 3 cm）
-    "fse_factor": 0.90,            # 极高自由液面活跃系数
-    "slosh_mass_ratio": 0.70,      # 高湿垃圾流滑占比
-    "linear_damping_scale": 1.55,  # 船底重度污损水阻 +55%（超训练上限 +25%）
+    # 极限超载 + 重度湿垃圾自由液面 + 严重偏载 + 船底重度海生物附着 + 电池衰弱 + 电机滞后劣化（9 项参数均严格超出训练 DR 边界）
+    "payload_mass": 35.0,          # 总重 90.0 kg（严格超出训练上限 83.0 kg）
+    "cg_x": 0.10,                  # 纵向偏载 +10 cm（严格超出训练上限 9 cm）
+    "cg_y": 0.042,                 # 横向偏载 +4.2 cm（严格超出训练上限 3.5 cm）
+    "fse_factor": 0.90,            # 极高自由液面活跃系数（超出训练上限 0.88）
+    "slosh_mass_ratio": 0.70,      # 高湿垃圾流滑占比（超出训练上限 0.68）
+    "linear_damping_scale": 1.55,  # 船底重度污损水阻 +55%（严格超出训练上限 +40%）
     "quad_damping_scale": 1.55,
-    "thruster_gain": 0.72,         # 电池亏电/螺旋桨缠绕致推力下降 28%（远低于训练下限 0.90）
-    "time_constant": 0.18,         # 电机老化响应滞后 0.18 s（超训练上限 0.14 s）
+    "thruster_gain": 0.72,         # 电池亏电/螺旋桨缠绕致推力下降 28%（严格低于训练下限 0.78）
+    "time_constant": 0.18,         # 电机老化响应滞后 0.18 s（严格超出训练上限 0.155 s）
 }
 
 

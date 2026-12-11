@@ -109,14 +109,14 @@ berth_and_fenders:
   max_safe_tilt_deg: 35.0      # 6-DOF 异常大倾角（横摇或纵摇超过即判失稳终止）
 
 domain_randomization:
-  # 模拟海上垃圾清洁船“空载出发 -> 满载湿垃圾返航”、自由液面变化与海生物附着带来的动力学漂移
+  # 模拟海上垃圾清洁船“空载出发 -> 满载湿垃圾返航”、自由液面变化、船底污损与电池衰弱带来的动力学漂移
   enabled_by_default: false
-  payload_mass_range_kg: [0.0, 25.0]     # 船总重 55 kg（空载）~ 80 kg（满载垃圾）
-  cg_x_shift_range_m: [-0.08, 0.08]      # 垃圾舱前后重心偏移 (m)
-  cg_y_shift_range_m: [-0.03, 0.03]      # 垃圾堆偏一侧导致的横向偏载偏移 (m)
-  fse_factor_range: [0.0, 0.85]          # 舱内湿垃圾/积水类自由液面活跃系数范围
-  slosh_mass_ratio_range: [0.25, 0.65]   # 载荷中参与动态晃荡的质量占比范围
-  linear_damping_scale: [0.80, 1.25]     # 线性水阻力随机缩放倍率
-  quad_damping_scale: [0.80, 1.25]       # 非线性水阻力随机缩放倍率
-  thruster_gain_scale: [0.90, 1.05]      # 推进器推力效率波动
-  thruster_tau_scale: [0.80, 1.40]       # 电机响应时间常数波动
+  payload_mass_range_kg: [0.0, 28.0]     # 船总重 55 kg（空载）~ 83 kg（重度满载湿垃圾）
+  cg_x_shift_range_m: [-0.09, 0.09]      # 垃圾舱前后重心偏移 (m)
+  cg_y_shift_range_m: [-0.035, 0.035]    # 垃圾堆偏一侧导致的横向偏载偏移 (m)
+  fse_factor_range: [0.0, 0.88]          # 舱内湿垃圾/积水类自由液面活跃系数范围
+  slosh_mass_ratio_range: [0.25, 0.68]   # 载荷中参与动态晃荡的质量占比范围
+  linear_damping_scale: [0.75, 1.40]     # 线性水阻力随机缩放倍率（覆盖海生物附着污损）
+  quad_damping_scale: [0.75, 1.40]       # 非线性水阻力随机缩放倍率
+  thruster_gain_scale: [0.78, 1.05]      # 推进器推力效率波动（覆盖电池电压下降与轻度杂草缠绕）
+  thruster_tau_scale: [0.80, 1.55]       # 电机响应时间常数波动（覆盖温升与电调滞后）

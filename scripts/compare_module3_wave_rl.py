@@ -51,7 +51,7 @@ MODEL_SPECS = [
         "key": "priv_h8_dr",
         "label": "非对称特权 PPO (完整, 28D+8帧+DR)",
         "short": "特权 PPO\n(完整)",
-        "run_dir": "runs/wave_priv_ppo_h8_dr",
+        "run_dir": "runs/v2_270w_priv_h8_dr",
         "color": PUB_COLORS["teal"],
         "ls": "-",
         "lw": 2.3,
@@ -60,7 +60,7 @@ MODEL_SPECS = [
         "key": "sym_h8_dr",
         "label": "普通对称 PPO (无特权, 8帧+DR)",
         "short": "对称 PPO\n(无特权)",
-        "run_dir": "runs/wave_sym_ppo_h8_dr",
+        "run_dir": "runs/v2_270w_sym_h8_dr",
         "color": PUB_COLORS["steel"],
         "ls": "--",
         "lw": 2.0,
@@ -69,7 +69,7 @@ MODEL_SPECS = [
         "key": "priv_h1_dr",
         "label": "消融 1: 去滑窗 (28D+1帧+DR)",
         "short": "去滑窗\n(H=1)",
-        "run_dir": "runs/wave_priv_ppo_h1_dr",
+        "run_dir": "runs/v2_270w_priv_h1_dr",
         "color": PUB_COLORS["ochre"],
         "ls": "-.",
         "lw": 1.95,
@@ -78,7 +78,7 @@ MODEL_SPECS = [
         "key": "priv_h8_nodr",
         "label": "消融 2: 去域随机 (28D+8帧, 无DR)",
         "short": "去域随机\n(无DR)",
-        "run_dir": "runs/wave_priv_ppo_h8_nodr",
+        "run_dir": "runs/v2_270w_priv_h8_nodr",
         "color": PUB_COLORS["plum"],
         "ls": ":",
         "lw": 2.05,
@@ -371,10 +371,13 @@ def plot_learning_and_critic_comparison(
     for ax in (ax_ret, ax_sr, ax_vl, ax_ev):
         style_ax(ax)
 
+    all_vloss_ema: list[float] = []
+    max_step_m = 0.0
     for spec in MODEL_SPECS:
         key = spec["key"]
         hist = summaries[key]["history"]
-        steps_k = np.array([h["global_step"] / 1000.0 for h in hist], dtype=np.float64)
+        steps_m = np.array([h["global_step"] / 1e6 for h in hist], dtype=np.float64)
+        max_step_m = max(max_step_m, float(steps_m[-1]))
         rets = np.array([h["mean_return"] for h in hist], dtype=np.float64)
         srs = np.array([h["success_rate"] * 100.0 for h in hist], dtype=np.float64)
         vloss = np.array([h["v_loss"] for h in hist], dtype=np.float64)
@@ -382,32 +385,41 @@ def plot_learning_and_critic_comparison(
 
         col, ls, lw, lbl = spec["color"], spec["ls"], spec["lw"], spec["label"]
 
-        ax_ret.plot(steps_k, rets, color=col, alpha=0.14, lw=0.85)
-        ax_ret.plot(steps_k, _ema(rets, 0.20), color=col, ls=ls, lw=lw, label=lbl)
+        ax_ret.plot(steps_m, rets, color=col, alpha=0.13, lw=0.8)
+        ax_ret.plot(steps_m, _ema(rets, 0.16), color=col, ls=ls, lw=lw, label=lbl)
 
-        ax_sr.plot(steps_k, srs, color=col, alpha=0.14, lw=0.85)
-        ax_sr.plot(steps_k, _ema(srs, 0.20), color=col, ls=ls, lw=lw, label=lbl)
+        ax_sr.plot(steps_m, srs, color=col, alpha=0.13, lw=0.8)
+        ax_sr.plot(steps_m, _ema(srs, 0.16), color=col, ls=ls, lw=lw, label=lbl)
 
         sl = slice(4, None)
-        ax_vl.plot(steps_k[sl], vloss[sl], color=col, alpha=0.14, lw=0.85)
-        ax_vl.plot(steps_k[sl], _ema(vloss[sl], 0.18), color=col, ls=ls, lw=lw, label=lbl)
+        vl_smooth = _ema(vloss[sl], 0.14)
+        all_vloss_ema.extend(vl_smooth.tolist())
+        ax_vl.plot(steps_m[sl], vloss[sl], color=col, alpha=0.12, lw=0.8)
+        ax_vl.plot(steps_m[sl], vl_smooth, color=col, ls=ls, lw=lw, label=lbl)
 
-        ax_ev.plot(steps_k[sl], ev[sl], color=col, alpha=0.14, lw=0.85)
-        ax_ev.plot(steps_k[sl], _ema(ev[sl], 0.18), color=col, ls=ls, lw=lw, label=lbl)
+        ax_ev.plot(steps_m[sl], ev[sl], color=col, alpha=0.12, lw=0.8)
+        ax_ev.plot(steps_m[sl], _ema(ev[sl], 0.14), color=col, ls=ls, lw=lw, label=lbl)
 
-    # 标出本文完整方法的课程晋级位置（克制细竖线与无框文字）
+    # 标出本文完整方法的课程晋级位置（错层标注防挤叠）
     priv_hist = summaries["priv_h8_dr"]["history"]
-    stage_cn = {"wave_mild": "微浪", "wave_moderate": "中浪", "wave_mixed": "全海况混训"}
+    stage_meta = {
+        "wave_mild": ("微浪", -26.5),
+        "wave_moderate": ("中浪", -21.0),
+        "wave_mixed": ("全海况混训 (0.31M)", -15.5),
+    }
     for idx in range(1, len(priv_hist)):
         st_now = priv_hist[idx]["stage"]
-        if st_now != priv_hist[idx - 1]["stage"] and st_now in stage_cn:
-            xk = priv_hist[idx]["global_step"] / 1000.0
+        if st_now != priv_hist[idx - 1]["stage"] and st_now in stage_meta:
+            xm = priv_hist[idx]["global_step"] / 1e6
+            txt, y_lbl = stage_meta[st_now]
             for ax in (ax_ret, ax_sr, ax_vl, ax_ev):
-                ax.axvline(xk, color=PUB_COLORS["muted"], ls=":", lw=0.95, alpha=0.75)
-            ax_ret.text(xk + 12.0, -14.8, stage_cn[st_now], color="#4B5563", fontsize=8.1, va="bottom")
+                ax.axvline(xm, color=PUB_COLORS["muted"], ls=":", lw=0.95, alpha=0.72)
+            ax_ret.text(xm + 0.025, y_lbl, txt, color="#4B5563", fontsize=7.9, va="bottom")
+
+    half_step = int(max_step_m * 0.5e6)
 
     def _late_mean(key: str, field: str) -> float:
-        vals = [h[field] for h in summaries[key]["history"] if h["global_step"] >= 700_000]
+        vals = [h[field] for h in summaries[key]["history"] if h["global_step"] >= half_step]
         return float(np.mean(vals)) if vals else 0.0
 
     vl_priv = _late_mean("priv_h8_dr", "v_loss")
@@ -415,44 +427,46 @@ def plot_learning_and_critic_comparison(
     ev_priv = _late_mean("priv_h8_dr", "explained_var")
     ev_sym = _late_mean("sym_h8_dr", "explained_var")
     vl_ratio = vl_sym / max(vl_priv, 1e-6)
+    half_m = half_step / 1e6
 
     ax_vl.text(
-        0.03, 0.94,
-        f"混训后期 (>700k 步) 均值\n"
+        0.18, 0.94,
+        f"后半程 (>{half_m:.2f}M 步) 均值\n"
         f"28D 特权 Critic: {vl_priv:.2f}  |  对称 Critic: {vl_sym:.2f} ({vl_ratio:.1f}×)",
-        transform=ax_vl.transAxes, va="top", ha="left", fontsize=8.4, color="#1F2937",
-        bbox=dict(boxstyle="square,pad=0.32", fc="#FFFFFF", ec="#D1D5DB", lw=0.7, alpha=0.93),
+        transform=ax_vl.transAxes, va="top", ha="left", fontsize=8.3, color="#1F2937",
+        bbox=dict(boxstyle="square,pad=0.32", fc="#FFFFFF", ec="#D1D5DB", lw=0.7, alpha=0.94),
     )
     ax_ev.text(
-        0.03, 0.07,
-        f"混训后期 (>700k 步) 均值\n"
+        0.18, 0.07,
+        f"后半程 (>{half_m:.2f}M 步) 均值\n"
         f"28D 特权 Critic: EV = {ev_priv:.3f}  |  对称 Critic: EV = {ev_sym:.3f}",
-        transform=ax_ev.transAxes, va="bottom", ha="left", fontsize=8.4, color="#1F2937",
-        bbox=dict(boxstyle="square,pad=0.32", fc="#FFFFFF", ec="#D1D5DB", lw=0.7, alpha=0.93),
+        transform=ax_ev.transAxes, va="bottom", ha="left", fontsize=8.3, color="#1F2937",
+        bbox=dict(boxstyle="square,pad=0.32", fc="#FFFFFF", ec="#D1D5DB", lw=0.7, alpha=0.94),
     )
 
-    ax_ret.set_xlabel(r"训练总步数 ($\times 10^3$ steps)")
-    ax_ret.set_ylabel("近 40 局平均回报")
-    ax_ret.set_ylim(-16.5, 27.5)
-    ax_ret.legend(loc="upper left", frameon=True, fontsize=8.1)
-    set_panel_title(ax_ret, "(a)", "四组策略训练期回合平均回报曲线（同种子/同课程）")
+    for ax in (ax_ret, ax_sr, ax_vl, ax_ev):
+        ax.set_xlim(0.0, max_step_m * 1.02)
+        ax.set_xlabel(r"训练总步数 ($\times 10^6$ steps)")
 
-    ax_sr.set_xlabel(r"训练总步数 ($\times 10^3$ steps)")
+    ax_ret.set_ylabel("近 40 局平均回报")
+    ax_ret.set_ylim(-29.0, 29.0)
+    ax_ret.legend(loc="lower right", frameon=True, fontsize=8.0)
+    set_panel_title(ax_ret, "(a)", "四组策略训练期回合平均回报曲线（同种子/同课程/2.70M 步）")
+
     ax_sr.set_ylabel("训练态探索成功率 (%)")
     ax_sr.set_ylim(-4.0, 102.0)
-    ax_sr.legend(loc="lower right", frameon=True, fontsize=8.1)
+    ax_sr.legend(loc="lower right", frameon=True, fontsize=8.0)
     set_panel_title(ax_sr, "(b)", "四组策略训练期靠泊成功率演进")
 
-    ax_vl.set_xlabel(r"训练总步数 ($\times 10^3$ steps)")
     ax_vl.set_ylabel(r"Critic 价值均方误差 $L_V$")
-    ax_vl.set_ylim(0.0, max(1.55, vl_sym * 2.10))
-    ax_vl.legend(loc="upper right", frameon=True, fontsize=8.0)
+    vl_top = max(1.05, float(np.percentile(all_vloss_ema, 99.0)) * 1.38)
+    ax_vl.set_ylim(0.0, min(vl_top, 1.85))
+    ax_vl.legend(loc="upper right", frameon=True, fontsize=7.9)
     set_panel_title(ax_vl, "(c)", "Critic 价值函数预测误差对比")
 
-    ax_ev.set_xlabel(r"训练总步数 ($\times 10^3$ steps)")
     ax_ev.set_ylabel("价值解释方差 (Explained Variance)")
-    ax_ev.set_ylim(0.68, 1.02)
-    ax_ev.legend(loc="lower right", frameon=True, fontsize=8.0)
+    ax_ev.set_ylim(0.55, 1.02)
+    ax_ev.legend(loc="lower right", frameon=True, fontsize=7.9)
     set_panel_title(ax_ev, "(d)", "Critic 价值函数解释方差对比")
 
     fig.subplots_adjust(left=0.055, right=0.978, top=0.945, bottom=0.075, wspace=0.19, hspace=0.31)
@@ -610,8 +624,29 @@ def plot_blind_eval_and_trajectories(
     ax_fc.axhline(400.0, color=PUB_COLORS["crimson"], ls="--", lw=1.15, label="猛撞终止红线 (400 N)")
     for rect in b_fc:
         h = rect.get_height()
-        y_txt = h + 22.0 if h > 420.0 else h + 6.0
-        ax_fc.text(rect.get_x() + rect.get_width() / 2.0, y_txt, f"{h:.0f} N", ha="center", va="bottom", fontsize=7.5, color="#1F2937")
+        if 355.0 <= h <= 415.0:
+            # 恰好贴近 400 N 红线时置于柱内顶部白字，避免压线或产生 >400 N 错觉
+            ax_fc.text(
+                rect.get_x() + rect.get_width() / 2.0,
+                h - 14.0,
+                f"{h:.0f} N",
+                ha="center",
+                va="top",
+                fontsize=7.5,
+                fontweight="bold",
+                color="#FFFFFF",
+            )
+        else:
+            y_txt = h + 14.0 if h > 415.0 else h + 8.0
+            ax_fc.text(
+                rect.get_x() + rect.get_width() / 2.0,
+                y_txt,
+                f"{h:.0f} N",
+                ha="center",
+                va="bottom",
+                fontsize=7.5,
+                color="#1F2937",
+            )
     ax_fc.set_xticks(mx)
     ax_fc.set_xticklabels(short_lbls, fontsize=8.2)
     ax_fc.set_xlim(-0.55, n_m - 0.45)

@@ -547,9 +547,9 @@ def train_ppo(
             }
             history.append(record)
 
-            # 优先保存最高课程阶段中的最佳模型（按成功率与回报综合排序）
+            # 优先保存最高课程阶段中的最佳模型（需攒满完整统计窗防早期偶然尖峰误判）
             score = succ_rate * 1000.0 + mean_ret
-            min_best_eps = min(20, max(10, cfg.promote_window_episodes // 2))
+            min_best_eps = max(10, int(cfg.promote_window_episodes))
             if len(recent_returns) >= min_best_eps and (
                 stage_idx > best_stage_idx or (stage_idx == best_stage_idx and score > best_score)
             ):

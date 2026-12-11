@@ -162,7 +162,7 @@ def test_domain_randomization_updates_mass_and_privileged_vector() -> None:
             privs.append(info["privileged_obs"][:5].copy())
         assert max(masses) - min(masses) > 5.0
         assert min(masses) >= 55.0 - 1e-6
-        assert max(masses) <= 80.0 + 1e-6
+        assert max(masses) <= 83.0 + 1e-6
         assert not np.allclose(privs[0], privs[1])
     finally:
         env.close()

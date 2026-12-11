@@ -54,6 +54,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sync-vec", action="store_true")
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--min-lr", type=float, default=3e-5)
+    p.add_argument("--ent-coef", type=float, default=0.0)
     p.add_argument("--init-log-std", type=float, default=-0.55)
     p.add_argument("--resume-from", type=str, default="")
     return p.parse_args()
@@ -75,6 +76,7 @@ def main() -> None:
         promote_min_episodes=args.promote_min_eps,
         learning_rate=args.lr,
         min_learning_rate=args.min_lr,
+        ent_coef=args.ent_coef,
         init_log_std=args.init_log_std,
         resume_from=args.resume_from,
         save_dir=str(Path(args.save_dir)),
@@ -85,6 +87,7 @@ def main() -> None:
             "domain_randomization": bool(args.domain_rand),
             "sensor_noise": bool(args.sensor_noise),
             "sea_state_override": args.sea_state if args.sea_state else None,
+            "ent_coef": float(args.ent_coef),
             "stages": list(stages),
             "seed": int(args.seed),
         },

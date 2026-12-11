@@ -141,8 +141,8 @@ def test_gentle_fender_contact_reads_clean_normal_force() -> None:
 def test_domain_randomization_sampling_and_privileged_vector() -> None:
     """域随机化采样出的质量与阻尼应在配置区间内，且同步到 MuJoCo 不报错。"""
     model, data, params, hydro = _make_sim(randomize=True, seed=123)
-    assert 55.0 <= params.total_mass <= 80.0
-    assert 0.80 <= params.linear_damping_scale <= 1.25
+    assert 55.0 <= params.total_mass <= 83.0
+    assert 0.75 <= params.linear_damping_scale <= 1.40
     priv = params.privileged_vector()
     assert priv.shape == (8,)
     assert np.all(np.isfinite(priv))

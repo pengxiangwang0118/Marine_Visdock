@@ -319,11 +319,11 @@ def plot_figure1_sea_state_kpis(report: dict[str, Any], out_path: Path) -> None:
 
     manual_offsets: dict[str, tuple[float, float, str, str]] = {
         "classic_pid": (-18, -4, "right", "center"),
-        "priv_h1_dr": (-10, 26, "center", "bottom"),
-        "sym_h8_dr": (8, 44, "left", "bottom"),
-        "priv_h8_nodr": (56, 22, "left", "bottom"),
-        "calm_ppo": (56, -18, "left", "top"),
-        "priv_h8_dr": (-22, -30, "right", "top"),
+        "priv_h1_dr": (-14, 28, "center", "bottom"),
+        "sym_h8_dr": (18, 56, "left", "bottom"),
+        "priv_h8_nodr": (68, 12, "left", "bottom"),
+        "calm_ppo": (54, -26, "left", "top"),
+        "priv_h8_dr": (-14, -30, "right", "top"),
     }
     for m, e_v, dur_v, sm_v, sr_v in pts_info:
         mk = m["key"]
@@ -622,8 +622,29 @@ def plot_figure2_ood_and_trajectories(
 
     ax_d2.axhline(180.0, color=PUB_COLORS["ochre"], ls="--", lw=0.95, zorder=2)
     ax_d2.axhline(400.0, color=PUB_COLORS["crimson"], ls="--", lw=0.95, zorder=2)
-    ax_d2.text(t_max * 0.99, 192.0, "安全轻触上限 180 N", ha="right", va="bottom", fontsize=7.4, color=PUB_COLORS["ochre"])
-    ax_d2.text(t_max * 0.99, 412.0, "猛撞阈值 400 N", ha="right", va="bottom", fontsize=7.4, color=PUB_COLORS["crimson"])
+    lbl_bg = dict(facecolor="#FFFFFF", edgecolor="none", pad=1.0, alpha=0.88)
+    ax_d2.text(
+        t_max * 0.015,
+        194.0,
+        "安全轻触上限 180 N",
+        ha="left",
+        va="bottom",
+        fontsize=7.4,
+        color=PUB_COLORS["ochre"],
+        bbox=lbl_bg,
+        zorder=7,
+    )
+    ax_d2.text(
+        t_max * 0.015,
+        412.0,
+        "猛撞阈值 400 N",
+        ha="left",
+        va="bottom",
+        fontsize=7.4,
+        color=PUB_COLORS["crimson"],
+        bbox=lbl_bg,
+        zorder=7,
+    )
     ax_d2.set_xlim(0.0, max(12.0, t_max * 1.02))
     ax_d2.set_ylim(-15.0, min(580.0, max(465.0, max_f_plot * 1.08)))
     ax_d2.set_xlabel("仿真时间 $t$ (s)")

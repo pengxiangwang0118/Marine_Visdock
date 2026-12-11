@@ -51,7 +51,7 @@ reward_weights:
   success_bonus: 20.0            # 连续停稳达标的大额成功奖励
   time_penalty: -0.006           # 每步耗时代价（防止磨洋工）
   action_l2: -0.002              # 推进器推力能耗代价
-  action_smooth: -0.006          # 相邻步动作变化率代价（抑制高频抖动）
+  action_smooth: -0.012          # 相邻步动作变化率代价（抑制高频抖动，提升实船电调/滞后工况稳健性）
   tilt_penalty: -0.015           # 6-DOF 过大横纵摇倾角平滑惩罚
   outside_pier_penalty: -0.06    # 绕行至码头外侧死角区域惩罚
   fender_excess_per_n: -0.003    # 超出护舷安全力 150 N 后的渐进惩罚系数
