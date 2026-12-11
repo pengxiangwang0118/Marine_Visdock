@@ -144,8 +144,87 @@ def test_domain_randomization_sampling_and_privileged_vector() -> None:
     assert 55.0 <= params.total_mass <= 80.0
     assert 0.80 <= params.linear_damping_scale <= 1.25
     priv = params.privileged_vector()
-    assert priv.shape == (5,)
+    assert priv.shape == (8,)
     assert np.all(np.isfinite(priv))
-    hydro.reset(model, data, pos_xyz=(-6.0, 0.0, 0.0))
+    hydro.reset(model, data, pos_xyz=(-6.0, 0.0, params.equilibrium_z))
     st = hydro.step(model, data, np.array([30.0, 30.0]))
     assert np.all(np.isfinite(st.vel_body))
+
+
+def test_payload_draft_sink_and_added_mass_scaling() -> None:
+    """满载 25 kg 垃圾相比空载 0 kg 应真实吃水下沉、重心抬高、横荡附加质量增大。"""
+    p_empty = build_otter_params(randomize=False, overrides={"payload_mass": 0.0})
+    p_full = build_otter_params(randomize=False, overrides={"payload_mass": 25.0})
+
+    assert p_full.draft > p_empty.draft + 0.05
+    assert p_full.equilibrium_z < p_empty.equilibrium_z - 0.05
+    assert p_full.cg_z > p_empty.cg_z
+    assert p_full.added_mass_trans[1] > 1.35 * p_empty.added_mass_trans[1]
+
+    # 验证满载船在水面自由静置后会稳定下沉停在自身平衡水线 equilibrium_z
+    model = mujoco.MjModel.from_xml_path(XML_PATH)
+    data = mujoco.MjData(model)
+    hydro = Fossen6DOFHydrodynamics(p_full)
+    hydro.sync_to_mujoco(model)
+    hydro.reset(model, data, pos_xyz=(-6.0, 0.0, 0.0))
+    for _ in range(400):
+        st = hydro.step(model, data, np.zeros(2))
+    assert abs(st.pos_world[2] - p_full.equilibrium_z) < 0.004
+
+
+def test_free_surface_effect_sloshing_and_lateral_list() -> None:
+    """湿垃圾自由液面应严格折减 GM，横摇时激发晃荡位移，横向偏载应产生稳态静横倾。"""
+    p_rigid = build_otter_params(
+        randomize=False, overrides={"payload_mass": 20.0, "fse_factor": 0.0}
+    )
+    p_wet = build_otter_params(
+        randomize=False, overrides={"payload_mass": 20.0, "fse_factor": 0.75}
+    )
+    sm_rigid = p_rigid.stability_metrics
+    sm_wet = p_wet.stability_metrics
+    assert sm_wet["gm_t_eff"] < sm_rigid["gm_t_eff"] - 0.05
+    assert sm_wet["gm_l_eff"] < sm_rigid["gm_l_eff"] - 0.15
+
+    # 横摇释放时晃荡振子应产生明显横向滑移并衰减回零
+    model = mujoco.MjModel.from_xml_path(XML_PATH)
+    data = mujoco.MjData(model)
+    hydro = Fossen6DOFHydrodynamics(p_wet)
+    hydro.sync_to_mujoco(model)
+    hydro.reset(
+        model,
+        data,
+        pos_xyz=(-6.0, 0.0, p_wet.equilibrium_z),
+        rpy=(np.deg2rad(12.0), 0.0, 0.0),
+    )
+    peak_slosh = 0.0
+    for _ in range(400):
+        st = hydro.step(model, data, np.zeros(2))
+        peak_slosh = max(peak_slosh, abs(float(st.slosh_disp[1])))
+    assert peak_slosh > 0.04, f"Expected noticeable cargo slosh displacement, got {peak_slosh}"
+    assert abs(float(st.slosh_disp[1])) < 0.01
+
+    # 横向偏载 cg_y = +0.025 m（偏左舷）应在 FLU 系产生稳态左倾（roll < 0）
+    p_list = build_otter_params(
+        randomize=False, overrides={"payload_mass": 20.0, "cg_y": 0.025, "fse_factor": 0.5}
+    )
+    hydro.update_params(p_list, model)
+    hydro.reset(model, data, pos_xyz=(-6.0, 0.0, p_list.equilibrium_z))
+    for _ in range(500):
+        st_list = hydro.step(model, data, np.zeros(2))
+    roll_deg = float(np.rad2deg(st_list.euler_rpy[0]))
+    assert -2.5 < roll_deg < -0.4, f"Expected port static list roll < 0, got {roll_deg:.2f} deg"
+
+
+def test_munk_moment_acts_during_oblique_motion() -> None:
+    """斜航（u > 0, v > 0）下由于横荡附加质量远大于纵荡，Munk 力矩应诱发顺时针右转偏航 (r < 0)。"""
+    model, data, _, hydro = _make_sim()
+    hydro.reset(
+        model,
+        data,
+        pos_xyz=(-8.0, 0.0, 0.0),
+        rpy=(0.0, 0.0, 0.0),
+        vel_body_6dof=np.array([1.2, 0.6, 0.0, 0.0, 0.0, 0.0]),
+    )
+    for _ in range(15):  # 0.15 s 瞬态响应足以清晰显现 Munk 偏转角速度
+        st = hydro.step(model, data, np.zeros(2))
+    assert st.vel_body[5] < -0.02, f"Expected negative yaw rate from Munk moment, got {st.vel_body[5]}"

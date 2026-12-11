@@ -1,13 +1,14 @@
 """基于 MuJoCo 6-DOF 物理仿真引擎的无人船自主靠泊 Gymnasium 标准环境。
 
 核心设计要点：
-  1. 严格区分常规传感器观测（obs，仅含 IMU/GNSS/ESC 可测物理量，供 Actor 使用）与
-     特权真值信息（info["privileged_obs"]，含真实质量/阻尼偏移、海流、6-DOF 波浪载荷与
-     护舷碰撞力，供后续非对称 Critic 教练使用），训练期与部署期信息天然解耦；
-  2. 支持历史观测滑窗（history_len >= 1）和外部波浪/海流扰动回调接口，后续叠加波浪
-     与特权 PPO 时无需推倒重写环境；
-  3. 采用“势能靠近 + 航向平滑对准 + 三重精停减速 + 连续停稳 2 秒大额奖励 + 推进器平滑约束”
-     的多目标稠密奖励机制，杜绝原地刷分与高频抽搐。
+  1. 严格区分常规船载传感器观测（obs，默认 17 维：GNSS/IMU 位姿速度与上一拍动作指令，
+     不含实船难以配备的轴推力计读数，可选注入工程级传感器噪声）与特权真值信息
+     （info["privileged_obs"]，20 维：含质量/偏载/自由液面稳性偏移、湿垃圾实时晃荡位移、
+     海流速度、6-DOF 瞬时波浪载荷与护舷/码头碰撞力），训练期与部署期信息彻底解耦；
+  2. 原生内置 6-DOF 随机方向波浪（JONSWAP 谱一阶高频摇荡 + 二阶慢漂）与定常海流扰动，
+     同时保留外部 disturbance_fn 回调扩展接口；
+  3. 采用“椭圆中心线势能靠近 + 航向平滑对准 + 三重精停减速 + 连续停稳大额奖励 +
+     推进器平滑约束”的多目标稠密奖励机制，杜绝原地刷分与高频抽搐。
 """
 
 from __future__ import annotations
@@ -27,15 +28,18 @@ from marine_visdock.physics import (
     Fossen6DOFHydrodynamics,
     Otter6DOFParams,
     USVState6DOF,
+    WaveCurrentField,
     build_otter_params,
+    build_wave_current_field,
     read_berth_contacts,
 )
 
 # 外部环境扰动回调签名: (sim_time_s, state_6dof) -> (current_vel_world_3d, wave_wrench_body_6d)
 DisturbanceFn = Callable[[float, USVState6DOF], tuple[np.ndarray, np.ndarray]]
 
-SINGLE_OBS_DIM = 19
-PRIVILEGED_OBS_DIM = 15
+SINGLE_OBS_DIM = 17
+LEGACY_THRUST_OBS_DIM = 19
+PRIVILEGED_OBS_DIM = 20
 
 
 def wrap_angle_rad(angle: float) -> float:
@@ -60,8 +64,12 @@ class USVBerthingEnv(gym.Env):
         curriculum_stage: str = "calm_std",
         env_cfg_path: Path | None = None,
         physics_cfg_path: Path | None = None,
+        sea_states_cfg_path: Path | None = None,
         xml_path: Path | None = None,
+        sea_state: str | None = None,
         domain_randomization: bool | None = None,
+        sensor_noise: bool | None = None,
+        include_ideal_thrust_obs: bool | None = None,
         history_len: int | None = None,
         max_episode_steps: int | None = None,
         disturbance_fn: DisturbanceFn | None = None,
@@ -73,12 +81,14 @@ class USVBerthingEnv(gym.Env):
 
         self.env_cfg = load_berthing_env_config(env_cfg_path)
         self.physics_cfg_path = physics_cfg_path or (CONFIGS_DIR / "otter_physics.yaml")
+        self.sea_states_cfg_path = sea_states_cfg_path or (CONFIGS_DIR / "sea_states.yaml")
         self.xml_path = xml_path or (ASSETS_DIR / "usv_berthing.xml")
 
         if curriculum_stage not in self.env_cfg["curriculum_stages"]:
             valid = list(self.env_cfg["curriculum_stages"].keys())
             raise ValueError(f"Unknown curriculum_stage '{curriculum_stage}'. Valid: {valid}")
         self.curriculum_stage = curriculum_stage
+        self.sea_state_override = sea_state
 
         env_sec = self.env_cfg["env"]
         self.max_episode_steps = int(
@@ -94,8 +104,28 @@ class USVBerthingEnv(gym.Env):
             if domain_randomization is not None
             else env_sec["domain_randomization"]
         )
+        self.sensor_noise = bool(
+            sensor_noise
+            if sensor_noise is not None
+            else env_sec.get("sensor_noise", False)
+        )
+        self.include_ideal_thrust_obs = bool(
+            include_ideal_thrust_obs
+            if include_ideal_thrust_obs is not None
+            else env_sec.get("include_ideal_thrust_obs", False)
+        )
         self.guide_y_scale = float(env_sec.get("guide_y_scale", 1.6))
         self.disturbance_fn = disturbance_fn
+
+        # 常规船载传感器 1-sigma 噪声配置
+        ns = self.env_cfg.get("sensor_noise_std", {})
+        self._noise_pos_xy = float(ns.get("pos_xy_m", 0.03))
+        self._noise_pos_z = float(ns.get("pos_z_m", 0.03))
+        self._noise_rp_rad = float(np.deg2rad(ns.get("roll_pitch_deg", 0.5)))
+        self._noise_yaw_rad = float(np.deg2rad(ns.get("yaw_deg", 1.0)))
+        self._noise_vel_xy = float(ns.get("vel_xy_mps", 0.03))
+        self._noise_vel_z = float(ns.get("vel_z_mps", 0.03))
+        self._noise_gyro = float(ns.get("gyro_radps", 0.02))
 
         self.render_mode = render_mode
         self.render_width = int(render_width)
@@ -133,6 +163,7 @@ class USVBerthingEnv(gym.Env):
         )
         self.hydro = Fossen6DOFHydrodynamics(self.params)
         self.hydro.sync_to_mujoco(self.model)
+        self.wave_field: WaveCurrentField | None = None
 
         self.dt_sim = float(self.model.opt.timestep)
         self.control_substeps = int(self.params.control_substeps)
@@ -144,7 +175,9 @@ class USVBerthingEnv(gym.Env):
         self.action_space = spaces.Box(
             low=-1.0, high=1.0, shape=(2,), dtype=np.float32
         )
-        self.single_obs_dim = SINGLE_OBS_DIM
+        self.single_obs_dim = (
+            LEGACY_THRUST_OBS_DIM if self.include_ideal_thrust_obs else SINGLE_OBS_DIM
+        )
         self.privileged_obs_dim = PRIVILEGED_OBS_DIM
         obs_dim = self.single_obs_dim * self.history_len
         self.observation_space = spaces.Box(
@@ -160,6 +193,7 @@ class USVBerthingEnv(gym.Env):
         self._prev_head_pot = 0.0
         self._max_fender_force_ep = 0.0
         self._max_dock_force_ep = 0.0
+        self._max_tilt_ep_deg = 0.0
         self._energy_acc = 0.0
         self._smooth_acc = 0.0
         self._last_current = np.zeros(3, dtype=np.float64)
@@ -174,6 +208,15 @@ class USVBerthingEnv(gym.Env):
             valid = list(self.env_cfg["curriculum_stages"].keys())
             raise ValueError(f"Unknown curriculum_stage '{stage}'. Valid: {valid}")
         self.curriculum_stage = stage
+
+    def _resolve_sea_state_name(self, options: dict[str, Any] | None) -> str:
+        """确定当前回合使用的海况名称：options > 显式覆写 > 课程阶段默认 > calm。"""
+        if options and "sea_state" in options and options["sea_state"] is not None:
+            return str(options["sea_state"])
+        if self.sea_state_override is not None:
+            return str(self.sea_state_override)
+        stage_cfg = self.env_cfg["curriculum_stages"][self.curriculum_stage]
+        return str(stage_cfg.get("sea_state", "calm"))
 
     def _action_to_thrust_n(self, action: np.ndarray) -> np.ndarray:
         """分段线性映射：[-1, 0) -> [倒车极限, 0)，[0, 1] -> [0, 正车极限]，确保 0 即零推力。"""
@@ -191,11 +234,15 @@ class USVBerthingEnv(gym.Env):
 
         if options and "init_pos" in options:
             x, y = float(options["init_pos"][0]), float(options["init_pos"][1])
-            z = float(options["init_pos"][2]) if len(options["init_pos"]) > 2 else 0.0
+            z = (
+                float(options["init_pos"][2])
+                if len(options["init_pos"]) > 2
+                else self.params.equilibrium_z
+            )
         else:
             x = float(rng.uniform(*stage_cfg["x_range"]))
             y = float(rng.uniform(*stage_cfg["y_range"]))
-            z = 0.0
+            z = self.params.equilibrium_z
 
         if options and "init_yaw" in options:
             yaw = float(options["init_yaw"])
@@ -217,45 +264,63 @@ class USVBerthingEnv(gym.Env):
         return (x, y, z), (roll, pitch, yaw), vel6
 
     def _build_single_obs(self, state: USVState6DOF) -> np.ndarray:
-        """构建 19 维常规船载传感器观测向量（全部量纲归一化至约 [-1, 1]）。"""
-        x, y, z = state.pos_world
-        roll, pitch, yaw = state.euler_rpy
+        """构建常规船载传感器观测向量（默认 17 维；旧版兼容模式 19 维），支持注入传感器噪声。"""
+        x, y, z = float(state.pos_world[0]), float(state.pos_world[1]), float(state.pos_world[2])
+        roll, pitch, yaw = (
+            float(state.euler_rpy[0]),
+            float(state.euler_rpy[1]),
+            float(state.euler_rpy[2]),
+        )
+        u, v, w, p, q, r = (float(val) for val in state.vel_body)
+
+        if self.sensor_noise:
+            rng = self.np_random
+            x += float(rng.normal(0.0, self._noise_pos_xy))
+            y += float(rng.normal(0.0, self._noise_pos_xy))
+            z += float(rng.normal(0.0, self._noise_pos_z))
+            roll += float(rng.normal(0.0, self._noise_rp_rad))
+            pitch += float(rng.normal(0.0, self._noise_rp_rad))
+            yaw = wrap_angle_rad(yaw + float(rng.normal(0.0, self._noise_yaw_rad)))
+            u += float(rng.normal(0.0, self._noise_vel_xy))
+            v += float(rng.normal(0.0, self._noise_vel_xy))
+            w += float(rng.normal(0.0, self._noise_vel_z))
+            p += float(rng.normal(0.0, self._noise_gyro))
+            q += float(rng.normal(0.0, self._noise_gyro))
+            r += float(rng.normal(0.0, self._noise_gyro))
+
         yaw_err = wrap_angle_rad(yaw - self.target_yaw)
 
-        # 从船体指向目标泊位的位移向量，投影到船体水平坐标系（便于神经网络直观转向）
+        # 从船体指向目标泊位的位移向量，投影到（带测量噪声的）船体水平坐标系
         dx_w = self.target_xy[0] - x
         dy_w = self.target_xy[1] - y
         cy, sy = np.cos(yaw), np.sin(yaw)
         dx_b = cy * dx_w + sy * dy_w
         dy_b = -sy * dx_w + cy * dy_w
 
-        u, v, w, p, q, r = state.vel_body
-        t_left, t_right = state.thrust_actual
+        feats = [
+            x / 10.0,
+            y / 10.0,
+            dx_b / 10.0,
+            dy_b / 10.0,
+            np.cos(yaw_err),
+            np.sin(yaw_err),
+            z / 0.5,
+            roll / 0.6,
+            pitch / 0.6,
+            u / 3.0,
+            v / 2.0,
+            w / 1.5,
+            p / 2.0,
+            q / 2.0,
+            r / 1.5,
+            self._prev_action[0],
+            self._prev_action[1],
+        ]
+        if self.include_ideal_thrust_obs:
+            t_left, t_right = state.thrust_actual
+            feats.extend([float(t_left) / 120.0, float(t_right) / 120.0])
 
-        obs = np.array(
-            [
-                x / 10.0,
-                y / 10.0,
-                dx_b / 10.0,
-                dy_b / 10.0,
-                np.cos(yaw_err),
-                np.sin(yaw_err),
-                z / 0.5,
-                roll / 0.6,
-                pitch / 0.6,
-                u / 3.0,
-                v / 2.0,
-                w / 1.5,
-                p / 2.0,
-                q / 2.0,
-                r / 1.5,
-                self._prev_action[0],
-                self._prev_action[1],
-                t_left / 120.0,
-                t_right / 120.0,
-            ],
-            dtype=np.float32,
-        )
+        obs = np.array(feats, dtype=np.float32)
         return np.clip(obs, -10.0, 10.0)
 
     def _get_stacked_obs(self) -> np.ndarray:
@@ -265,22 +330,37 @@ class USVBerthingEnv(gym.Env):
         return np.concatenate(list(self._obs_history), axis=0).astype(np.float32, copy=False)
 
     def _build_privileged_obs(self) -> np.ndarray:
-        """构建 15 维特权真值向量（仅通过 info 传递给训练期 Critic，绝不混入 Actor 观测）。"""
-        phys_priv = self.params.privileged_vector()  # 5D
+        """构建 20 维特权真值向量（仅通过 info 传递给训练期 Critic，绝不混入 Actor 观测）。
+
+        结构：
+          - 8D 船体物理/偏载/自由液面稳性偏移 (params.privileged_vector)
+          - 2D 舱内湿垃圾动态晃荡位移 [eta_sx / 0.30, eta_sy / 0.18]
+          - 2D 定常海流世界速度 [v_cx, v_cy]
+          - 6D 6-DOF 瞬时波浪载荷（一阶 + 二阶慢漂）归一化
+          - 2D 护舷与混凝土码头瞬时法向碰撞力归一化
+        """
+        phys_priv = self.params.privileged_vector()  # 8D
+        slosh_priv = np.array(
+            [
+                self.hydro.slosh_pos[0] / max(self.params.slosh_max_disp_x, 1e-3),
+                self.hydro.slosh_pos[1] / max(self.params.slosh_max_disp_y, 1e-3),
+            ],
+            dtype=np.float32,
+        )  # 2D
         cur_priv = np.array(
             [self._last_current[0] / 1.0, self._last_current[1] / 1.0],
             dtype=np.float32,
         )  # 2D
-        wave_scale = np.array([100.0, 100.0, 200.0, 50.0, 80.0, 50.0], dtype=np.float64)
-        wave_priv = (self._last_wave_wrench / wave_scale).astype(np.float32)  # 6D
+        wave_scale = np.array([100.0, 100.0, 400.0, 120.0, 200.0, 60.0], dtype=np.float64)
+        wave_priv = np.clip(self._last_wave_wrench / wave_scale, -5.0, 5.0).astype(np.float32)  # 6D
         contact_priv = np.array(
             [
-                self._last_contact.fender_normal_force / 200.0,
-                self._last_contact.dock_normal_force / 200.0,
+                min(self._last_contact.fender_normal_force / 200.0, 5.0),
+                min(self._last_contact.dock_normal_force / 200.0, 5.0),
             ],
             dtype=np.float32,
         )  # 2D
-        return np.concatenate([phys_priv, cur_priv, wave_priv, contact_priv], axis=0)
+        return np.concatenate([phys_priv, slosh_priv, cur_priv, wave_priv, contact_priv], axis=0)
 
     def _is_within_berth_criteria(self, state: USVState6DOF) -> bool:
         """判断当前单帧是否同时满足精准靠泊的位置、航向与低速停稳判据。"""
@@ -298,6 +378,18 @@ class USVBerthingEnv(gym.Env):
     def _build_info(self, state: USVState6DOF, event: str) -> dict[str, Any]:
         dist = float(np.hypot(state.pos_world[0] - self.target_xy[0], state.pos_world[1] - self.target_xy[1]))
         yaw_err_deg = float(np.rad2deg(abs(wrap_angle_rad(state.euler_rpy[2] - self.target_yaw))))
+        sea_info = (
+            self.wave_field.sample.to_dict()
+            if self.wave_field is not None
+            else {
+                "sea_state": "custom" if self.disturbance_fn is not None else "calm",
+                "hs_m": 0.0,
+                "tp_s": 0.0,
+                "wave_dir_deg": 0.0,
+                "current_speed_mps": float(np.linalg.norm(self._last_current[:2])),
+                "current_dir_deg": 0.0,
+            }
+        )
         return {
             "event": event,
             "is_success": event == "success",
@@ -307,6 +399,7 @@ class USVBerthingEnv(gym.Env):
             "yaw_err_deg": yaw_err_deg,
             "speed_mps": state.speed_horizontal,
             "max_tilt_deg": state.max_tilt_deg,
+            "max_tilt_ep_deg": float(self._max_tilt_ep_deg),
             "hold_steps": self._hold_steps,
             "hold_progress": float(self._hold_steps / self.hold_steps_required),
             "fender_force_n": float(self._last_contact.fender_normal_force),
@@ -316,6 +409,9 @@ class USVBerthingEnv(gym.Env):
             "energy_acc": float(self._energy_acc),
             "smooth_acc": float(self._smooth_acc),
             "total_mass_kg": float(self.params.total_mass),
+            "slosh_disp_y_m": float(state.slosh_disp[1]),
+            "fse_gm_t_ratio": float(self.params.stability_metrics["fse_gm_t_ratio"]),
+            **sea_info,
             "privileged_obs": self._build_privileged_obs(),
         }
 
@@ -330,18 +426,34 @@ class USVBerthingEnv(gym.Env):
         if options and "curriculum_stage" in options:
             self.set_curriculum_stage(str(options["curriculum_stage"]))
 
-        # 每回合按配置刷新物理参数（开启域随机化时模拟空载~满载垃圾重量与阻尼漂移）
+        # 1. 每回合刷新 6-DOF 物理参数（空载~满载垃圾、偏载、类自由液面折减与阻尼波动）
         use_dr = (
             bool(options["domain_randomization"])
             if (options and "domain_randomization" in options)
             else self.domain_randomization
         )
+        phys_overrides = options.get("physics_overrides") if options else None
         self.params = build_otter_params(
             cfg_path=self.physics_cfg_path,
             randomize=use_dr,
             rng=self.np_random,
+            overrides=phys_overrides,
         )
         self.hydro.update_params(self.params, self.model)
+
+        # 2. 若未指定外部 disturbance_fn，则按当前海况配置重新采样波浪谱与定常海流
+        if self.disturbance_fn is None:
+            sea_name = self._resolve_sea_state_name(options)
+            wave_overrides = options.get("wave_overrides") if options else None
+            self.wave_field = build_wave_current_field(
+                sea_state=sea_name,
+                cfg_path=self.sea_states_cfg_path,
+                rng=self.np_random,
+                overrides=wave_overrides,
+                gravity=self.params.gravity,
+            )
+        else:
+            self.wave_field = None
 
         pos_xyz, rpy, vel6 = self._sample_initial_pose(options)
         state = self.hydro.reset(
@@ -359,10 +471,15 @@ class USVBerthingEnv(gym.Env):
         self._prev_head_pot = float(np.exp(-self._prev_dist / 3.0) * np.cos(init_yaw_err))
         self._max_fender_force_ep = 0.0
         self._max_dock_force_ep = 0.0
+        self._max_tilt_ep_deg = state.max_tilt_deg
         self._energy_acc = 0.0
         self._smooth_acc = 0.0
         self._last_current[:] = 0.0
         self._last_wave_wrench[:] = 0.0
+        if self.wave_field is not None:
+            cur_w, wave_b = self.wave_field.compute_disturbance(0.0, state, self.params)
+            self._last_current = cur_w
+            self._last_wave_wrench = wave_b
         self._last_contact = read_berth_contacts(self.model, self.data)
         self._last_state = state
 
@@ -379,7 +496,7 @@ class USVBerthingEnv(gym.Env):
         act = np.clip(np.asarray(action, dtype=np.float64), -1.0, 1.0)
         cmd_thrust = self._action_to_thrust_n(act)
 
-        # 在单个控制周期（5 个 0.01 s 物理步）内持续步进，并记录峰值碰撞力
+        # 在单个控制周期（5 个 0.01 s 物理步）内持续步进，并记录峰值碰撞力与倾角
         peak_fender_force = 0.0
         peak_dock_force = 0.0
         peak_contact = ContactSummary(0.0, 0.0, 0.0, 0, 0, ())
@@ -390,6 +507,12 @@ class USVBerthingEnv(gym.Env):
                 cur_w, wave_b = self.disturbance_fn(float(self.data.time), state)
                 self._last_current = np.asarray(cur_w, dtype=np.float64)
                 self._last_wave_wrench = np.asarray(wave_b, dtype=np.float64)
+            elif self.wave_field is not None and state is not None:
+                cur_w, wave_b = self.wave_field.compute_disturbance(
+                    float(self.data.time), state, self.params
+                )
+                self._last_current = cur_w
+                self._last_wave_wrench = wave_b
             else:
                 self._last_current[:] = 0.0
                 self._last_wave_wrench[:] = 0.0
@@ -401,6 +524,7 @@ class USVBerthingEnv(gym.Env):
                 current_vel_world=self._last_current,
                 wave_wrench_body=self._last_wave_wrench,
             )
+            self._max_tilt_ep_deg = max(self._max_tilt_ep_deg, state.max_tilt_deg)
             c = read_berth_contacts(self.model, self.data)
             if c.fender_normal_force > peak_fender_force:
                 peak_fender_force = c.fender_normal_force
@@ -442,8 +566,6 @@ class USVBerthingEnv(gym.Env):
         heading_err_ref = wrap_angle_rad(yaw - psi_ref)
 
         # ---------- 2. 构造无蹭分漏洞的多目标稠密奖励 ----------
-        # 原则：椭圆对中距离与航向对准采用势能差（原地停留严格为 0），过程引导采用非正代价，
-        # 仅在进入目标泊位区域减速精停并持续保持时给予正向保持与终局成功大奖。
         rw = self.rw
         head_pot = float(np.exp(-dist / 3.0) * np.cos(yaw_err))
 
@@ -456,7 +578,7 @@ class USVBerthingEnv(gym.Env):
             rw["near_speed_cost"] * float(np.exp(-((dist / 1.5) ** 2))) * min(speed_xy / 1.0, 2.0)
         )
 
-        # 仅在泊位极近距（d < 0.7 m）激活居中 + 对正 + 低速三重精停吸引
+        # 仅在泊位极近距（d < 0.75 m）激活居中 + 对正 + 低速三重精停吸引
         r_prec = (
             rw["precision_bonus"]
             * float(np.exp(-((dist / 0.38) ** 2)))
@@ -515,7 +637,6 @@ class USVBerthingEnv(gym.Env):
             self._hold_steps += 1
             reward += rw["hold_step_bonus"]
         else:
-            # 容忍探索期单帧微抖动（缓慢回退计数而非直接清零），彻底离开泊位仍迅速归零
             self._hold_steps = max(0, self._hold_steps - 2) if dist < 0.50 else 0
 
         # 按安全优先级依次判定终止事件

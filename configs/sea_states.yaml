@@ -1,0 +1,64 @@
+# 面向 2.0 m 级小型双体海漂垃圾清洁船（Otter USV 尺度）的分级海况与波浪/海流配置
+#
+# 尺度标定依据（WMO Douglas 近岸/港池 0~4 级海况 + Fossen 2021 Chapter 10）：
+#   - 船长 L = 2.00 m、吃水 T = 0.12 m，对波长 lambda ~ 2L~8L（周期 T_p ~ 1.8~4.5 s）
+#     的近岸风浪最为敏感；严禁套用万吨商船 Hs = 2.0 m, Tp = 8 s 的失真参数。
+#   - 波浪谱采用近岸有限风区标准 JONSWAP 谱（gamma = 3.3），同时合成：
+#       (1) 6-DOF 一阶高频波浪激振力/力矩（含双浮筒波高差横摇与船长滤波）；
+#       (2) 水平面二阶 Newman 波群慢漂力与偏转力矩；
+#       (3) 定常无旋海流（速度向量输入水动力相对速度模型）。
+
+wave_model:
+  num_components: 18         # 离散随机频率分量个数（不等间隔防周期重复）
+  jonswap_gamma: 3.3         # JONSWAP 谱峰升高因子（近海典型值）
+  omega_min_ratio: 0.55      # 频率截断下限 omega_min / omega_p
+  omega_max_ratio: 2.60      # 频率截断上限 omega_max / omega_p
+  dir_spreading_deg: 15.0    # 短峰波方向扩展半角 (deg)，0 表示单向长峰波
+  # 浅吃水 2 m 双体船二阶波浪慢漂反射系数（经物理可达性与文献量级核定）
+  drift_cx: 0.10             # 纵荡二阶慢漂系数 C_dx
+  drift_cy: 0.16             # 横荡二阶慢漂系数 C_dy
+  drift_cn: 0.02             # 艏摇二阶慢漂系数 C_dn
+  diffraction_roll_pitch: 0.92  # 有限浮筒绕射对横/纵摇坡度力矩的温和折减
+  yaw_first_order_gain: 0.60    # 斜浪一阶艏摇力矩分布系数
+  drift_env_cap_ratio: 4.5      # 波群包络平方上限倍率（防止极罕见非物理破碎尖峰）
+
+sea_states:
+  calm:
+    description: "0 级静水基准（无风浪、无海流）"
+    hs_range_m: [0.0, 0.0]
+    tp_range_s: [3.0, 3.0]
+    wave_dir_range_deg: [-180.0, 180.0]
+    current_speed_range_mps: [0.0, 0.0]
+    current_dir_range_deg: [-180.0, 180.0]
+
+  mild:
+    description: "1 级微浪（近岸轻风浪 + 弱流，课程过渡海况）"
+    hs_range_m: [0.08, 0.16]
+    tp_range_s: [2.0, 3.0]
+    wave_dir_range_deg: [-180.0, 180.0]
+    current_speed_range_mps: [0.05, 0.15]
+    current_dir_range_deg: [-180.0, 180.0]
+
+  moderate:
+    description: "2 级中浪（常规近岸作业风浪 + 中等海流，主训练/评测工况）"
+    hs_range_m: [0.18, 0.30]
+    tp_range_s: [2.4, 3.8]
+    wave_dir_range_deg: [-180.0, 180.0]
+    current_speed_range_mps: [0.12, 0.28]
+    current_dir_range_deg: [-180.0, 180.0]
+
+  rough:
+    description: "3 级大浪（强风浪 + 较强横流，高难抗浪工况）"
+    hs_range_m: [0.32, 0.45]
+    tp_range_s: [2.8, 4.5]
+    wave_dir_range_deg: [-180.0, 180.0]
+    current_speed_range_mps: [0.22, 0.40]
+    current_dir_range_deg: [-180.0, 180.0]
+
+  extreme_ood:
+    description: "超分布极端海况（训练期未见过的大浪强流，仅用于模块四鲁棒边界测试）"
+    hs_range_m: [0.48, 0.60]
+    tp_range_s: [2.6, 4.8]
+    wave_dir_range_deg: [-180.0, 180.0]
+    current_speed_range_mps: [0.35, 0.50]
+    current_dir_range_deg: [-180.0, 180.0]

@@ -1,22 +1,24 @@
-# Otter USV（双体海漂垃圾清洁船基准）完整 6-DOF 物理、静水浮力与水动力参数总账本
+# Otter USV（双体海漂垃圾清洁船基准）完整 6-DOF 物理、静水浮力、自由液面晃荡与水动力参数总账本
 #
 # 参数权威来源：
-#   T. I. Fossen (2021). Handbook of Marine Craft Hydrodynamics and Motion Control,
-#   2nd Edition, Wiley. 官方开源实现: cybergalactic/PythonVehicleSimulator (vehicles/otter.py)
+#   1. T. I. Fossen (2021). Handbook of Marine Craft Hydrodynamics and Motion Control,
+#      2nd Edition, Wiley. 官方开源实现: cybergalactic/PythonVehicleSimulator (vehicles/otter.py)
+#   2. O. M. Faltinsen & A. N. Timokha (2009). Sloshing, Cambridge University Press.
+#      （等效机械振子晃荡与自由液面稳性折减理论）
 #
 # 坐标系约定：
 #   - MuJoCo 仿真场景采用标准右手 FLU 船体坐标系：
 #       +X 朝船头 (surge u)，+Y 朝左舷 (sway v)，+Z 朝上 (heave w)，
-#       横摇 p 绕 +X，纵摇 q 绕 +Y，艏摇 r 绕 +Z 逆时针为正。
+#       横摇 p 绕 +X（+phi 为右倾），纵摇 q 绕 +Y（+theta 为首倾），艏摇 r 绕 +Z（逆时针左转为正）。
 #   - 6-DOF 状态向量：qpos = [x, y, z, qw, qx, qy, qz]，qvel = [vx, vy, vz, wx, wy, wz]。
-#   - 船体左右对称（y_g = 0），左推进器位于 y = +0.395 m，右推进器位于 y = -0.395 m：
+#   - 船体基准左右对称（y_g = 0），左推进器位于 y = +0.395 m，右推进器位于 y = -0.395 m：
 #       总纵荡推力 tau_u = T_left + T_right
 #       总艏摇力矩 tau_r = (T_right - T_left) * lever_arm
 
 metadata:
   vessel_name: "Catamaran Surface Debris Cleaning USV (Otter USV 6-DOF Benchmark)"
   dof_mode: "6-DOF"
-  reference: "T. I. Fossen (2021), Handbook of Marine Craft Hydrodynamics and Motion Control (2nd Ed.), PythonVehicleSimulator/otter.py"
+  reference: "T. I. Fossen (2021) Handbook of Marine Craft Hydrodynamics and Motion Control (2nd Ed.) + Faltinsen FSE/Sloshing"
   coordinate_frame: "MuJoCo FLU (+X bow, +Y port, +Z up)"
 
 simulation:
@@ -33,34 +35,49 @@ geometry:
   pontoon_y_offset: 0.395  # 浮筒中心线距船体中纵剖面距离 y_pont (m)
   cw_pont: 0.75            # 单浮筒水线面系数 Cw_pont (-)
   cb_pont: 0.40            # 单浮筒方形系数 Cb_pont (-)
-  nominal_draft: 0.12      # 基准吃水 T (m)
+  nominal_draft: 0.12      # 基准吃水参考值 T (m)
 
 mass_and_inertia:
   hull_dry_mass: 55.0      # 船体空载干重 m (kg)，对应清洁船空载出发工况
   nominal_payload: 10.0    # 基准运行载荷 mp (kg)；满载额定 25.0 kg（对应满载垃圾返航 80 kg）
-  cg_z_flu: 0.08           # 船体等效重心在水线坐标系下的高度 z_g (m)
+  cg_z_flu: 0.08           # 空载船体等效重心在水线坐标系下的高度 z_g0 (m)
+  cargo_cg_z_flu: 0.16     # 中央垃圾收集舱载荷等效重心高度 (m)（满载垃圾会略微抬高全船 KG）
   rg_x: 0.0                # 基准重心纵向偏移 (m)（域随机化时随垃圾载荷动态偏移）
+  rg_y: 0.0                # 基准重心横向偏移 (m)（域随机化时模拟偏载横倾）
   r44_ratio: 0.40          # 横摇回转半径比 R44 / B = 0.40 -> R44 = 0.432 m
   r55_ratio: 0.25          # 纵摇回转半径比 R55 / L = 0.25 -> R55 = 0.500 m
   r66_ratio: 0.25          # 艏摇回转半径比 R66 / L = 0.25 -> R66 = 0.500 m
-  # 基准空载 (55 kg) 刚体主转动惯量：I_xx = 10.264, I_yy = 13.750, I_zz = 13.750 (kg*m^2)
+
+cargo_sloshing:
+  # 中央收集舱湿垃圾与舱底积水“类自由液面效应 (FSE)”及等效二阶晃荡振子参数
+  enabled: true
+  bin_length: 0.95         # 垃圾收集舱内部长度 l_c (m)
+  bin_width: 0.48          # 垃圾收集舱内部宽度 b_c (m)
+  slosh_density_ratio: 1.0 # 湿垃圾/积水等效密度与海水密度之比 rho_slosh / rho_water
+  nominal_fse_factor: 0.35 # 基准半湿载荷自由液面活跃系数 (0=完全固死, 1=满舱自由液体)
+  slosh_mass_ratio: 0.45   # 载荷中参与动态滑移晃荡的质量占比 (-)
+  omega_y: 3.8             # 横向湿垃圾晃荡等效固有圆频率 (rad/s)
+  omega_x: 2.8             # 纵向湿垃圾晃荡等效固有圆频率 (rad/s)
+  zeta_slosh: 0.45         # 湿垃圾粘滞/摩擦阻尼比（高于纯清水，避免不切实际的高频震荡）
+  max_disp_y: 0.18         # 舱宽约束下的横向最大等效重心滑移量 (m)
+  max_disp_x: 0.30         # 舱长约束下的纵向最大等效重心滑移量 (m)
 
 added_mass:
-  # Fossen (2021) otter.py 6-DOF 推荐附加质量比例（正值存储，对应 -X_udot ... -N_rdot）
-  x_udot_ratio: 0.10       # -X_udot = 0.10 * m_hull (= 5.5 kg)
-  y_vdot_ratio: 1.50       # -Y_vdot = 1.50 * m_hull (= 82.5 kg)
-  z_wdot_ratio: 1.00       # -Z_wdot = 1.00 * m_hull (= 55.0 kg)
+  # Fossen (2021) otter.py 6-DOF 推荐空载基准附加质量比例（运行时按排水量/吃水比动态缩放）
+  x_udot_ratio: 0.10       # -X_udot_0 = 0.10 * m_hull
+  y_vdot_ratio: 1.50       # -Y_vdot_0 = 1.50 * m_hull
+  z_wdot_ratio: 1.00       # -Z_wdot_0 = 1.00 * m_hull
   k_pdot_ratio: 0.20       # -K_pdot = 0.20 * I_xx
   m_qdot_ratio: 0.80       # -M_qdot = 0.80 * I_yy
   n_rdot_ratio: 1.70       # -N_rdot = 1.70 * I_zz
 
 hydrostatics:
-  # Fossen (2021) Chapter 4 静水浮力与稳性回复刚度（运行时依据总重、水线面面积与 GM 动态计算）
-  # 基准平衡态：z = 0 时浮力恰好平衡总重力 (m + mp) * g，垂荡/横摇/纵摇偏离时产生弹性回复
-  equilibrium_z: 0.0       # 静水平衡水线高度 (m)
-  zeta_heave: 0.35         # 垂荡相对阻尼比（otter.py 基准 0.30，略提至 0.35 抑制撞击弹跳）
-  zeta_roll: 0.30          # 横摇相对阻尼比（otter.py 基准 0.20，略提至 0.30 增强抗横浪稳性）
-  zeta_pitch: 0.45         # 纵摇相对阻尼比（otter.py 基准 0.40）
+  # Fossen (2021) Chapter 4 静水浮力与稳性回复刚度（运行时依据总重、吃水变化与 FSE 折减后 GM 计算）
+  # 基准 65 kg 运行态在 z = 0 平衡；空载 55 kg 轻微上浮，满载 80 kg 真实吃水下沉
+  equilibrium_z: 0.0       # 基准 65 kg 运行态对应的静水平衡水线高度 (m)
+  zeta_heave: 0.35         # 垂荡相对阻尼比
+  zeta_roll: 0.30          # 横摇相对阻尼比
+  zeta_pitch: 0.45         # 纵摇相对阻尼比
 
 hydrodynamics:
   # 水平面 3-DOF 线性阻尼推导参数（完全遵循 otter.py）
@@ -71,7 +88,7 @@ hydrodynamics:
   # 非线性二次阻力参数
   quad_surge_drag: 12.0    # 二次纵荡阻力系数 X_{u|u|} (N*s^2/m^2)
   quad_sway_drag: 85.0     # 二次横荡横流阻力系数 Y_{v|v|} (N*s^2/m^2)
-  quad_heave_drag: 120.0   # 二次垂荡阻尼 Z_{w|w|} (N*s^2/m^2)，防止大浪垂荡过冲
+  quad_heave_drag: 120.0   # 二次垂荡阻尼 Z_{w|w|} (N*s^2/m^2)
   yaw_nonlinear_factor: 10.0  # Fossen otter.py 非线性艏摇阻尼: -10 * |N_r| * |r| * r
 
 thrusters:
@@ -92,10 +109,13 @@ berth_and_fenders:
   max_safe_tilt_deg: 35.0      # 6-DOF 异常大倾角（横摇或纵摇超过即判失稳终止）
 
 domain_randomization:
-  # 模拟海上垃圾清洁船“空载出发 -> 满载返航”及海况/海生物附着带来的动力学漂移
+  # 模拟海上垃圾清洁船“空载出发 -> 满载湿垃圾返航”、自由液面变化与海生物附着带来的动力学漂移
   enabled_by_default: false
   payload_mass_range_kg: [0.0, 25.0]     # 船总重 55 kg（空载）~ 80 kg（满载垃圾）
-  cg_x_shift_range_m: [-0.08, 0.08]      # 垃圾舱满载引起的前后重心偏移 (m)
+  cg_x_shift_range_m: [-0.08, 0.08]      # 垃圾舱前后重心偏移 (m)
+  cg_y_shift_range_m: [-0.03, 0.03]      # 垃圾堆偏一侧导致的横向偏载偏移 (m)
+  fse_factor_range: [0.0, 0.85]          # 舱内湿垃圾/积水类自由液面活跃系数范围
+  slosh_mass_ratio_range: [0.25, 0.65]   # 载荷中参与动态晃荡的质量占比范围
   linear_damping_scale: [0.80, 1.25]     # 线性水阻力随机缩放倍率
   quad_damping_scale: [0.80, 1.25]       # 非线性水阻力随机缩放倍率
   thruster_gain_scale: [0.90, 1.05]      # 推进器推力效率波动

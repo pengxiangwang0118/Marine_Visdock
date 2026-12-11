@@ -1,4 +1,4 @@
-"""6-DOF 无人船自主靠泊 PPO 训练启动脚本（支持静水基线与后续特权波浪训练）。"""
+"""6-DOF 无人船自主靠泊 PPO 训练启动脚本（支持静水基线、多海况波浪与非对称特权训练）。"""
 
 from __future__ import annotations
 
@@ -11,16 +11,26 @@ from marine_visdock.envs import USVBerthingEnv
 class BerthingEnvFactory:
     """顶层可序列化环境构造器（适配 Windows spawn 多进程 AsyncVectorEnv）。"""
 
-    def __init__(self, history_len: int = 1, domain_rand: bool = False) -> None:
+    def __init__(
+        self,
+        history_len: int = 1,
+        domain_rand: bool = False,
+        sensor_noise: bool = False,
+        sea_state: str | None = None,
+    ) -> None:
         self.history_len = int(history_len)
         self.domain_rand = bool(domain_rand)
+        self.sensor_noise = bool(sensor_noise)
+        self.sea_state = sea_state
 
     def __call__(self, rank: int, stage: str) -> USVBerthingEnv:
         del rank
         return USVBerthingEnv(
             curriculum_stage=stage,
+            sea_state=self.sea_state,
             history_len=self.history_len,
             domain_randomization=self.domain_rand,
+            sensor_noise=self.sensor_noise,
         )
 
 
@@ -34,9 +44,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", type=str, default="auto")
     p.add_argument("--stages", type=str, default="calm_easy,calm_std")
+    p.add_argument("--sea-state", type=str, default="", help="可选：强制覆写所有阶段海况")
     p.add_argument("--promote-sr", type=float, default=0.80)
     p.add_argument("--history-len", type=int, default=1)
     p.add_argument("--domain-rand", action="store_true")
+    p.add_argument("--sensor-noise", action="store_true")
     p.add_argument("--privileged-critic", action="store_true")
     p.add_argument("--sync-vec", action="store_true")
     p.add_argument("--lr", type=float, default=3e-4)
@@ -67,6 +79,8 @@ def main() -> None:
     factory = BerthingEnvFactory(
         history_len=args.history_len,
         domain_rand=args.domain_rand,
+        sensor_noise=args.sensor_noise,
+        sea_state=args.sea_state if args.sea_state else None,
     )
 
     summary = train_ppo(factory, cfg, use_async_vec=not args.sync_vec, verbose=True)
