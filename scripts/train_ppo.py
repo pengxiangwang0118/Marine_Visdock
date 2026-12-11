@@ -49,6 +49,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--promote-min-eps", type=int, default=40)
     p.add_argument("--history-len", type=int, default=1)
     p.add_argument("--domain-rand", action="store_true")
+    p.add_argument("--stage-dr-scales", type=str, default="", help="可选：与 --stages 一一对应的 DR 强度列表，如 0.25,0.55,0.85,1.0")
     p.add_argument("--sensor-noise", action="store_true")
     p.add_argument("--privileged-critic", action="store_true")
     p.add_argument("--sync-vec", action="store_true")
@@ -56,6 +57,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--min-lr", type=float, default=3e-5)
     p.add_argument("--ent-coef", type=float, default=0.0)
     p.add_argument("--init-log-std", type=float, default=-0.55)
+    p.add_argument("--val-interval", type=int, default=0, help="可选：固定多海况验证集评估间隔（updates，0 表示沿用训练滑窗）")
     p.add_argument("--resume-from", type=str, default="")
     return p.parse_args()
 
@@ -63,6 +65,10 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     stages = tuple(s.strip() for s in args.stages.split(",") if s.strip())
+    stage_dr_scales = tuple(
+        float(s.strip()) for s in args.stage_dr_scales.split(",") if s.strip()
+    )
+    val_seed_base = 90000
     cfg = PPOConfig(
         exp_name=args.exp_name,
         seed=args.seed,
@@ -72,8 +78,11 @@ def main() -> None:
         num_steps=args.num_steps,
         use_privileged_critic=args.privileged_critic,
         curriculum_stages=stages,
+        stage_dr_scales=stage_dr_scales,
         promote_success_rate=args.promote_sr,
         promote_min_episodes=args.promote_min_eps,
+        val_interval_updates=args.val_interval,
+        val_seed_base=val_seed_base,
         learning_rate=args.lr,
         min_learning_rate=args.min_lr,
         ent_coef=args.ent_coef,
@@ -85,11 +94,14 @@ def main() -> None:
             "single_obs_dim": 17,
             "include_ideal_thrust_obs": False,
             "domain_randomization": bool(args.domain_rand),
+            "stage_dr_scales": list(stage_dr_scales),
             "sensor_noise": bool(args.sensor_noise),
             "sea_state_override": args.sea_state if args.sea_state else None,
             "ent_coef": float(args.ent_coef),
             "stages": list(stages),
             "seed": int(args.seed),
+            "val_interval_updates": int(args.val_interval),
+            "val_seed_base": int(val_seed_base),
         },
     )
 

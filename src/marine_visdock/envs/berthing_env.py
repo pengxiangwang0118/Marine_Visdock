@@ -69,6 +69,7 @@ class USVBerthingEnv(gym.Env):
         xml_path: Path | None = None,
         sea_state: str | None = None,
         domain_randomization: bool | None = None,
+        dr_scale: float = 1.0,
         sensor_noise: bool | None = None,
         include_ideal_thrust_obs: bool | None = None,
         history_len: int | None = None,
@@ -105,6 +106,11 @@ class USVBerthingEnv(gym.Env):
             if domain_randomization is not None
             else env_sec["domain_randomization"]
         )
+        dr_scale_f = float(dr_scale)
+        if not (0.0 <= dr_scale_f <= 1.0):
+            raise ValueError(f"dr_scale must be within [0.0, 1.0], got {dr_scale}.")
+        self.dr_scale = dr_scale_f
+        self._active_dr_scale = dr_scale_f
         self.sensor_noise = bool(
             sensor_noise
             if sensor_noise is not None
@@ -202,6 +208,17 @@ class USVBerthingEnv(gym.Env):
         self._last_contact = ContactSummary(0.0, 0.0, 0.0, 0, 0, ())
         self._last_state: USVState6DOF | None = None
         self._obs_history: deque[np.ndarray] = deque(maxlen=self.history_len)
+        self._phys_rng: np.random.Generator | None = None
+        self._wave_rng: np.random.Generator | None = None
+        self._pose_rng: np.random.Generator | None = None
+        self._noise_rng: np.random.Generator | None = None
+
+    def set_dr_scale(self, scale: float) -> None:
+        """动态设置域随机化强度系数 scale ∈ [0, 1]（下一个 reset 生效）。"""
+        val = float(scale)
+        if not (0.0 <= val <= 1.0):
+            raise ValueError(f"dr_scale must be within [0.0, 1.0], got {scale}.")
+        self.dr_scale = val
 
     def set_curriculum_stage(self, stage: str) -> None:
         """动态切换课程难度阶段（下一个 reset 生效）。"""
@@ -223,7 +240,8 @@ class USVBerthingEnv(gym.Env):
                 [float(stage_cfg["sea_state_probs"][k]) for k in names], dtype=np.float64
             )
             probs = probs / np.sum(probs)
-            idx = int(self.np_random.choice(len(names), p=probs))
+            rng = self._wave_rng if self._wave_rng is not None else self.np_random
+            idx = int(rng.choice(len(names), p=probs))
             return str(names[idx])
         return str(stage_cfg.get("sea_state", "calm"))
 
@@ -239,7 +257,7 @@ class USVBerthingEnv(gym.Env):
     ) -> tuple[tuple[float, float, float], tuple[float, float, float], np.ndarray]:
         """按当前课程阶段采样初始 6-DOF 位姿与初速度，也支持 options 显式指定测试起止位姿。"""
         stage_cfg = self.env_cfg["curriculum_stages"][self.curriculum_stage]
-        rng = self.np_random
+        rng = self._pose_rng if self._pose_rng is not None else self.np_random
 
         if options and "init_pos" in options:
             x, y = float(options["init_pos"][0]), float(options["init_pos"][1])
@@ -283,7 +301,7 @@ class USVBerthingEnv(gym.Env):
         u, v, w, p, q, r = (float(val) for val in state.vel_body)
 
         if self.sensor_noise:
-            rng = self.np_random
+            rng = self._noise_rng if self._noise_rng is not None else self.np_random
             x += float(rng.normal(0.0, self._noise_pos_xy))
             y += float(rng.normal(0.0, self._noise_pos_xy))
             z += float(rng.normal(0.0, self._noise_pos_z))
@@ -449,6 +467,7 @@ class USVBerthingEnv(gym.Env):
             "total_mass_kg": float(self.params.total_mass),
             "slosh_disp_y_m": float(state.slosh_disp[1]),
             "fse_gm_t_ratio": float(self.params.stability_metrics["fse_gm_t_ratio"]),
+            "dr_scale": float(self._active_dr_scale),
             **sea_info,
             "privileged_obs": self._build_privileged_obs(),
         }
@@ -461,6 +480,14 @@ class USVBerthingEnv(gym.Env):
     ) -> tuple[np.ndarray, dict[str, Any]]:
         super().reset(seed=seed)
 
+        if seed is not None or self._phys_rng is None:
+            base_int = int(self.np_random.integers(0, 2**63 - 1))
+            ss = np.random.SeedSequence(base_int).spawn(4)
+            self._phys_rng = np.random.default_rng(ss[0])
+            self._wave_rng = np.random.default_rng(ss[1])
+            self._pose_rng = np.random.default_rng(ss[2])
+            self._noise_rng = np.random.default_rng(ss[3])
+
         if options and "curriculum_stage" in options:
             self.set_curriculum_stage(str(options["curriculum_stage"]))
 
@@ -470,12 +497,21 @@ class USVBerthingEnv(gym.Env):
             if (options and "domain_randomization" in options)
             else self.domain_randomization
         )
+        eff_dr_scale = (
+            float(options["dr_scale"])
+            if (options and "dr_scale" in options and options["dr_scale"] is not None)
+            else self.dr_scale
+        )
+        if not (0.0 <= eff_dr_scale <= 1.0):
+            raise ValueError(f"dr_scale must be within [0.0, 1.0], got {eff_dr_scale}.")
+        self._active_dr_scale = eff_dr_scale
         phys_overrides = options.get("physics_overrides") if options else None
         self.params = build_otter_params(
             cfg_path=self.physics_cfg_path,
             randomize=use_dr,
-            rng=self.np_random,
+            rng=self._phys_rng,
             overrides=phys_overrides,
+            dr_scale=eff_dr_scale,
         )
         self.hydro.update_params(self.params, self.model)
 
@@ -486,7 +522,7 @@ class USVBerthingEnv(gym.Env):
             self.wave_field = build_wave_current_field(
                 sea_state=sea_name,
                 cfg_path=self.sea_states_cfg_path,
-                rng=self.np_random,
+                rng=self._wave_rng,
                 overrides=wave_overrides,
                 gravity=self.params.gravity,
             )

@@ -51,7 +51,7 @@ MODEL_SPECS = [
         "key": "priv_h8_dr",
         "label": "非对称特权 PPO (完整, 28D+8帧+DR)",
         "short": "特权 PPO\n(完整)",
-        "run_dir": "runs/v2_270w_priv_h8_dr",
+        "run_dir": "runs/v3_270w_priv_h8_dr",
         "color": PUB_COLORS["teal"],
         "ls": "-",
         "lw": 2.3,
@@ -60,7 +60,7 @@ MODEL_SPECS = [
         "key": "sym_h8_dr",
         "label": "普通对称 PPO (无特权, 8帧+DR)",
         "short": "对称 PPO\n(无特权)",
-        "run_dir": "runs/v2_270w_sym_h8_dr",
+        "run_dir": "runs/v3_270w_sym_h8_dr",
         "color": PUB_COLORS["steel"],
         "ls": "--",
         "lw": 2.0,
@@ -69,7 +69,7 @@ MODEL_SPECS = [
         "key": "priv_h1_dr",
         "label": "消融 1: 去滑窗 (28D+1帧+DR)",
         "short": "去滑窗\n(H=1)",
-        "run_dir": "runs/v2_270w_priv_h1_dr",
+        "run_dir": "runs/v3_270w_priv_h1_dr",
         "color": PUB_COLORS["ochre"],
         "ls": "-.",
         "lw": 1.95,
@@ -78,7 +78,7 @@ MODEL_SPECS = [
         "key": "priv_h8_nodr",
         "label": "消融 2: 去域随机 (28D+8帧, 无DR)",
         "short": "去域随机\n(无DR)",
-        "run_dir": "runs/v2_270w_priv_h8_nodr",
+        "run_dir": "runs/v3_270w_priv_h8_nodr",
         "color": PUB_COLORS["plum"],
         "ls": ":",
         "lw": 2.05,
@@ -405,13 +405,14 @@ def plot_learning_and_critic_comparison(
     stage_meta = {
         "wave_mild": ("微浪", -26.5),
         "wave_moderate": ("中浪", -21.0),
-        "wave_mixed": ("全海况混训 (0.31M)", -15.5),
+        "wave_mixed": ("全海况混训 ({step:.2f}M)", -15.5),
     }
     for idx in range(1, len(priv_hist)):
         st_now = priv_hist[idx]["stage"]
         if st_now != priv_hist[idx - 1]["stage"] and st_now in stage_meta:
             xm = priv_hist[idx]["global_step"] / 1e6
-            txt, y_lbl = stage_meta[st_now]
+            txt_tmpl, y_lbl = stage_meta[st_now]
+            txt = txt_tmpl.format(step=xm)
             for ax in (ax_ret, ax_sr, ax_vl, ax_ev):
                 ax.axvline(xm, color=PUB_COLORS["muted"], ls=":", lw=0.95, alpha=0.72)
             ax_ret.text(xm + 0.025, y_lbl, txt, color="#4B5563", fontsize=7.9, va="bottom")
@@ -459,8 +460,8 @@ def plot_learning_and_critic_comparison(
     set_panel_title(ax_sr, "(b)", "四组策略训练期靠泊成功率演进")
 
     ax_vl.set_ylabel(r"Critic 价值均方误差 $L_V$")
-    vl_top = max(1.05, float(np.percentile(all_vloss_ema, 99.0)) * 1.38)
-    ax_vl.set_ylim(0.0, min(vl_top, 1.85))
+    vl_top = max(1.05, float(max(all_vloss_ema)) * 1.18 if all_vloss_ema else 1.2)
+    ax_vl.set_ylim(0.0, min(vl_top, 2.05))
     ax_vl.legend(loc="upper right", frameon=True, fontsize=7.9)
     set_panel_title(ax_vl, "(c)", "Critic 价值函数预测误差对比")
 
@@ -670,6 +671,7 @@ def main() -> None:
     p.add_argument("--demo-seed", type=int, default=2026)
     p.add_argument("--blind-demo", action="store_true")
     p.add_argument("--copy-artifacts", action="store_true")
+    p.add_argument("--artifact-dir", type=str, default=str(ARTIFACT_DIR))
     args = p.parse_args()
 
     root = marine_visdock.PROJECT_ROOT
@@ -743,10 +745,11 @@ def main() -> None:
     print(f"[FIG2] {fig2.resolve()}", flush=True)
 
     if args.copy_artifacts:
-        ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(fig1, ARTIFACT_DIR / fig1.name)
-        shutil.copy2(fig2, ARTIFACT_DIR / fig2.name)
-        print(f"[ARTIFACTS] Copied both figures -> {ARTIFACT_DIR}", flush=True)
+        artifact_dir = Path(args.artifact_dir)
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(fig1, artifact_dir / fig1.name)
+        shutil.copy2(fig2, artifact_dir / fig2.name)
+        print(f"[ARTIFACTS] Copied both figures -> {artifact_dir}", flush=True)
 
 
 if __name__ == "__main__":

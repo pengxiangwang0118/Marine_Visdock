@@ -1,7 +1,10 @@
 """模块一 6-DOF Fossen 浮力、水动力、推进器滞后与护舷接触力物理单元测试。"""
 
+from pathlib import Path
 import mujoco
 import numpy as np
+import pytest
+import yaml
 
 import marine_visdock
 from marine_visdock.physics import (
@@ -9,6 +12,7 @@ from marine_visdock.physics import (
     build_otter_params,
     read_berth_contacts,
 )
+from marine_visdock.physics.params import load_raw_physics_config
 
 
 XML_PATH = str(marine_visdock.ASSETS_DIR / "usv_berthing.xml")
@@ -228,3 +232,109 @@ def test_munk_moment_acts_during_oblique_motion() -> None:
     for _ in range(15):  # 0.15 s 瞬态响应足以清晰显现 Munk 偏转角速度
         st = hydro.step(model, data, np.zeros(2))
     assert st.vel_body[5] < -0.02, f"Expected negative yaw rate from Munk moment, got {st.vel_body[5]}"
+
+
+def test_quad_damping_decoupled_from_linear_scale() -> None:
+    """d_pp/d_qq/d_rr 必须与 linear_damping_scale 无关且严格随 quad_damping_scale 线性缩放。"""
+    p_base = build_otter_params(
+        randomize=False, overrides={"linear_damping_scale": 1.0, "quad_damping_scale": 1.0}
+    )
+    p_lin = build_otter_params(
+        randomize=False, overrides={"linear_damping_scale": 1.4, "quad_damping_scale": 1.0}
+    )
+    p_quad = build_otter_params(
+        randomize=False, overrides={"linear_damping_scale": 1.4, "quad_damping_scale": 1.35}
+    )
+
+    assert np.allclose(p_lin.quad_damping_6dof, p_base.quad_damping_6dof, rtol=1e-12, atol=1e-12)
+    assert np.allclose(
+        p_quad.quad_damping_6dof, p_base.quad_damping_6dof * 1.35, rtol=1e-12, atol=1e-12
+    )
+
+
+def test_nested_dr_scale_empty_payload_cg_and_overrides(tmp_path: Path) -> None:
+    """验证 dr_scale 嵌套区间、dr_scale=0 精确标称值、空载 CG 缩至 20% 以及 overrides 最高优先级。"""
+    with pytest.raises(ValueError):
+        build_otter_params(randomize=True, dr_scale=-0.05)
+    with pytest.raises(ValueError):
+        build_otter_params(randomize=True, dr_scale=1.1)
+
+    p_nom = build_otter_params(randomize=False)
+    p_zero = build_otter_params(randomize=True, rng=np.random.default_rng(7), dr_scale=0.0)
+    assert p_zero.payload_mass == pytest.approx(p_nom.payload_mass)
+    assert p_zero.cg_x == pytest.approx(p_nom.cg_x)
+    assert p_zero.cg_y == pytest.approx(p_nom.cg_y)
+    assert p_zero.fse_factor == pytest.approx(p_nom.fse_factor)
+    assert p_zero.slosh_mass_ratio == pytest.approx(p_nom.slosh_mass_ratio)
+    assert p_zero.linear_damping_scale == pytest.approx(1.0)
+    assert p_zero.quad_damping_scale == pytest.approx(1.0)
+    assert p_zero.thruster_gain == pytest.approx(1.0)
+    assert p_zero.time_constant == pytest.approx(p_nom.time_constant)
+
+    raw = load_raw_physics_config()
+    dr = raw["domain_randomization"]
+    tau_nom = float(raw["thrusters"]["time_constant"])
+    for alpha in (0.25, 0.55, 0.85):
+        rng = np.random.default_rng(100 + int(alpha * 100))
+        for _ in range(40):
+            p = build_otter_params(randomize=True, rng=rng, dr_scale=alpha)
+            assert (10.0 + alpha * (dr["payload_mass_range_kg"][0] - 10.0)) - 1e-9 <= p.payload_mass <= (
+                10.0 + alpha * (dr["payload_mass_range_kg"][1] - 10.0)
+            ) + 1e-9
+            assert abs(p.cg_x) <= alpha * abs(dr["cg_x_shift_range_m"][1]) + 1e-9
+            assert abs(p.cg_y) <= alpha * abs(dr["cg_y_shift_range_m"][1]) + 1e-9
+            assert (0.35 + alpha * (dr["fse_factor_range"][0] - 0.35)) - 1e-9 <= p.fse_factor <= (
+                0.35 + alpha * (dr["fse_factor_range"][1] - 0.35)
+            ) + 1e-9
+            assert (
+                0.45 + alpha * (dr["slosh_mass_ratio_range"][0] - 0.45)
+            ) - 1e-9 <= p.slosh_mass_ratio <= (
+                0.45 + alpha * (dr["slosh_mass_ratio_range"][1] - 0.45)
+            ) + 1e-9
+            assert (1.0 + alpha * (dr["linear_damping_scale"][0] - 1.0)) - 1e-9 <= p.linear_damping_scale <= (
+                1.0 + alpha * (dr["linear_damping_scale"][1] - 1.0)
+            ) + 1e-9
+            assert (1.0 + alpha * (dr["quad_damping_scale"][0] - 1.0)) - 1e-9 <= p.quad_damping_scale <= (
+                1.0 + alpha * (dr["quad_damping_scale"][1] - 1.0)
+            ) + 1e-9
+            assert (1.0 + alpha * (dr["thruster_gain_scale"][0] - 1.0)) - 1e-9 <= p.thruster_gain <= (
+                1.0 + alpha * (dr["thruster_gain_scale"][1] - 1.0)
+            ) + 1e-9
+            lo_tau = tau_nom * (1.0 + alpha * (dr["thruster_tau_scale"][0] - 1.0))
+            hi_tau = tau_nom * (1.0 + alpha * (dr["thruster_tau_scale"][1] - 1.0))
+            assert lo_tau - 1e-9 <= p.time_constant <= hi_tau + 1e-9
+
+    # 验证空载 (payload=0 kg) 时 cg_x/cg_y 缩放至 20% 制造/装配公差区间
+    empty_cfg = dict(raw)
+    empty_cfg["domain_randomization"] = dict(dr, payload_mass_range_kg=[0.0, 0.0])
+    empty_yaml = tmp_path / "empty_payload.yaml"
+    empty_yaml.write_text(yaml.safe_dump(empty_cfg), encoding="utf-8")
+    rng_empty = np.random.default_rng(314)
+    cg_x_vals = []
+    cg_y_vals = []
+    for _ in range(50):
+        pe = build_otter_params(cfg_path=empty_yaml, randomize=True, rng=rng_empty, dr_scale=1.0)
+        assert pe.payload_mass == pytest.approx(0.0)
+        cg_x_vals.append(abs(pe.cg_x))
+        cg_y_vals.append(abs(pe.cg_y))
+    assert max(cg_x_vals) <= 0.09 * 0.20 + 1e-9
+    assert max(cg_y_vals) <= 0.035 * 0.20 + 1e-9
+    assert max(cg_x_vals) > 0.008
+
+    # 验证 overrides 在随机化与 dr_scale 之后仍保持最高优先级
+    ovr = {
+        "payload_mass": 35.0,
+        "cg_x": 0.10,
+        "cg_y": 0.042,
+        "fse_factor": 0.90,
+        "slosh_mass_ratio": 0.70,
+        "linear_damping_scale": 1.55,
+        "quad_damping_scale": 1.55,
+        "thruster_gain": 0.72,
+        "time_constant": 0.18,
+    }
+    p_ovr = build_otter_params(
+        randomize=True, rng=np.random.default_rng(7), dr_scale=0.25, overrides=ovr
+    )
+    for k, v in ovr.items():
+        assert getattr(p_ovr, k) == pytest.approx(v)

@@ -196,13 +196,117 @@ class PPOConfig:
     init_log_std: float = -0.55
     use_privileged_critic: bool = False
     curriculum_stages: tuple[str, ...] = ("calm_easy", "calm_std")
+    stage_dr_scales: tuple[float, ...] = ()
     promote_success_rate: float = 0.78
     promote_window_episodes: int = 40
     promote_min_episodes: int = 40
+    val_interval_updates: int = 0
+    val_sea_state_counts: tuple[tuple[str, int], ...] = (
+        ("calm", 4),
+        ("mild", 6),
+        ("moderate", 7),
+        ("rough", 7),
+    )
+    val_seed_base: int = 90000
     log_interval_updates: int = 5
     save_dir: str = "runs/calm_ppo_baseline"
     resume_from: str = ""
     extra_meta: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        _validate_ppo_config(self)
+
+
+def _validate_ppo_config(cfg: PPOConfig) -> None:
+    """校验课程阶段、渐进域随机化比例与验证集配置合法性。"""
+    if not cfg.curriculum_stages:
+        raise ValueError("curriculum_stages must not be empty.")
+    if cfg.stage_dr_scales:
+        if len(cfg.stage_dr_scales) != len(cfg.curriculum_stages):
+            raise ValueError(
+                f"stage_dr_scales length ({len(cfg.stage_dr_scales)}) must match "
+                f"curriculum_stages length ({len(cfg.curriculum_stages)})."
+            )
+        for s in cfg.stage_dr_scales:
+            if not (0.0 <= float(s) <= 1.0):
+                raise ValueError(f"All stage_dr_scales must be within [0.0, 1.0], got {s}.")
+    if cfg.val_interval_updates < 0:
+        raise ValueError(f"val_interval_updates must be >= 0, got {cfg.val_interval_updates}.")
+
+
+def _save_best_checkpoints(
+    save_root: Path,
+    agent: ActorCritic,
+    obs_dim: int,
+    act_dim: int,
+    priv_dim: int,
+    hidden_dims: tuple[int, ...],
+    meta: dict[str, Any],
+) -> None:
+    """持久化保存当前最佳纯部署态 Actor 权重及完整训练态权重。"""
+    torch.save(agent.actor_checkpoint_payload(meta), save_root / "best_actor.pt")
+    torch.save(
+        {
+            "obs_dim": obs_dim,
+            "act_dim": act_dim,
+            "privileged_dim": priv_dim,
+            "hidden_dims": list(hidden_dims),
+            "model_state_dict": agent.state_dict(),
+            "meta": meta,
+        },
+        save_root / "best_full.pt",
+    )
+
+
+def _evaluate_fixed_val(
+    val_env: gym.Env,
+    agent: ActorCritic,
+    device: torch.device,
+    sea_state_counts: tuple[tuple[str, int], ...],
+    val_seed_base: int,
+) -> dict[str, float | int]:
+    """在隔离固定海况种子集上执行确定性验证评估（用于稳定挑选 best_actor.pt）。"""
+    was_training = agent.training
+    agent.eval()
+    succs: list[float] = []
+    crashes: list[float] = []
+    rets: list[float] = []
+    dists: list[float] = []
+    max_fenders: list[float] = []
+    try:
+        for s_idx, (sea_name, n_eps) in enumerate(sea_state_counts):
+            for ep_idx in range(int(n_eps)):
+                ep_seed = int(val_seed_base) + s_idx * 100 + ep_idx
+                obs, info = val_env.reset(
+                    seed=ep_seed,
+                    options={"sea_state": str(sea_name), "dr_scale": 1.0},
+                )
+                ep_ret = 0.0
+                done = False
+                last_info = info
+                while not done:
+                    act = agent.actor.act_deterministic(obs, device=device)
+                    obs, r, term, trunc, last_info = val_env.step(act)
+                    ep_ret += float(r)
+                    done = bool(term or trunc)
+                ev = str(last_info.get("event", "unknown"))
+                succs.append(1.0 if bool(last_info.get("is_success", False)) else 0.0)
+                crashes.append(1.0 if ev in ("dock_crash", "fender_crash", "capsize") else 0.0)
+                rets.append(ep_ret)
+                dists.append(float(last_info.get("dist_m", 0.0)))
+                max_fenders.append(float(last_info.get("max_fender_force_ep_n", 0.0)))
+    finally:
+        if was_training:
+            agent.train()
+
+    return {
+        "val_episodes": len(succs),
+        "val_success_rate": float(np.mean(succs)) if succs else 0.0,
+        "val_crash_rate": float(np.mean(crashes)) if crashes else 0.0,
+        "val_mean_return": float(np.mean(rets)) if rets else 0.0,
+        "val_terminal_dist_m": float(np.mean(dists)) if dists else 0.0,
+        "val_max_fender_force_n": float(np.mean(max_fenders)) if max_fenders else 0.0,
+    }
 
 
 def resolve_device(device_spec: str) -> torch.device:
@@ -230,6 +334,7 @@ def train_ppo(
     verbose: bool = True,
 ) -> dict[str, Any]:
     """执行完整 PPO 训练闭环，返回训练摘要与最佳权重路径。"""
+    _validate_ppo_config(cfg)
     np.random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
     if torch.cuda.is_available():
@@ -254,7 +359,19 @@ def train_ppo(
             env_fns, autoreset_mode=gym.vector.AutoresetMode.SAME_STEP
         )
 
+    val_env: gym.Env | None = None
     try:
+        if cfg.stage_dr_scales:
+            cur_dr_scale = float(cfg.stage_dr_scales[stage_idx])
+            envs.call("set_dr_scale", cur_dr_scale)
+        else:
+            cur_dr_scale = 1.0
+
+        if cfg.val_interval_updates > 0:
+            val_env = env_factory(999, cfg.curriculum_stages[-1])
+            if hasattr(val_env, "set_dr_scale"):
+                val_env.set_dr_scale(1.0)
+
         obs_dim = int(np.prod(envs.single_observation_space.shape))
         act_dim = int(np.prod(envs.single_action_space.shape))
 
@@ -319,7 +436,9 @@ def train_ppo(
 
         best_score = -1e9
         best_stage_idx = -1
+        best_val_score = -float("inf")
         history: list[dict[str, Any]] = []
+        val_history: list[dict[str, Any]] = []
         global_step = 0
         t_start = time.perf_counter()
 
@@ -519,6 +638,7 @@ def train_ppo(
             writer.add_scalar("charts/terminal_yaw_err_deg", mean_yaw, global_step)
             writer.add_scalar("charts/max_fender_force_n", mean_fender, global_step)
             writer.add_scalar("charts/stage_idx", stage_idx, global_step)
+            writer.add_scalar("charts/dr_scale", cur_dr_scale, global_step)
             writer.add_scalar("charts/sps", sps, global_step)
             writer.add_scalar("losses/policy_loss", last_pg_loss, global_step)
             writer.add_scalar("losses/value_loss", last_v_loss, global_step)
@@ -531,6 +651,7 @@ def train_ppo(
                 "global_step": global_step,
                 "stage": current_stage,
                 "stage_idx": stage_idx,
+                "dr_scale": cur_dr_scale,
                 "episodes": total_episodes,
                 "mean_return": mean_ret,
                 "success_rate": succ_rate,
@@ -547,37 +668,29 @@ def train_ppo(
             }
             history.append(record)
 
-            # 优先保存最高课程阶段中的最佳模型（需攒满完整统计窗防早期偶然尖峰误判）
-            score = succ_rate * 1000.0 + mean_ret
-            min_best_eps = max(10, int(cfg.promote_window_episodes))
-            if len(recent_returns) >= min_best_eps and (
-                stage_idx > best_stage_idx or (stage_idx == best_stage_idx and score > best_score)
-            ):
-                best_stage_idx = stage_idx
-                best_score = score
-                meta = {
-                    **cfg.extra_meta,
-                    "exp_name": cfg.exp_name,
-                    "stage": current_stage,
-                    "global_step": global_step,
-                    "success_rate": succ_rate,
-                    "mean_return": mean_ret,
-                    "explained_var": explained_var,
-                    "use_privileged_critic": cfg.use_privileged_critic,
-                    "privileged_dim": priv_dim,
-                }
-                torch.save(agent.actor_checkpoint_payload(meta), save_root / "best_actor.pt")
-                torch.save(
-                    {
-                        "obs_dim": obs_dim,
-                        "act_dim": act_dim,
+            if cfg.val_interval_updates <= 0:
+                # 优先保存最高课程阶段中的最佳模型（需攒满完整统计窗防早期偶然尖峰误判）
+                score = succ_rate * 1000.0 + mean_ret
+                min_best_eps = max(10, int(cfg.promote_window_episodes))
+                if len(recent_returns) >= min_best_eps and (
+                    stage_idx > best_stage_idx or (stage_idx == best_stage_idx and score > best_score)
+                ):
+                    best_stage_idx = stage_idx
+                    best_score = score
+                    meta = {
+                        **cfg.extra_meta,
+                        "exp_name": cfg.exp_name,
+                        "stage": current_stage,
+                        "global_step": global_step,
+                        "success_rate": succ_rate,
+                        "mean_return": mean_ret,
+                        "explained_var": explained_var,
+                        "use_privileged_critic": cfg.use_privileged_critic,
                         "privileged_dim": priv_dim,
-                        "hidden_dims": list(cfg.hidden_dims),
-                        "model_state_dict": agent.state_dict(),
-                        "meta": meta,
-                    },
-                    save_root / "best_full.pt",
-                )
+                    }
+                    _save_best_checkpoints(
+                        save_root, agent, obs_dim, act_dim, priv_dim, cfg.hidden_dims, meta
+                    )
 
             if verbose and (update == 1 or update % cfg.log_interval_updates == 0 or update == num_updates):
                 cur_std = float(torch.exp(torch.clamp(agent.actor_logstd, -2.5, 0.5)).mean().item())
@@ -589,6 +702,79 @@ def train_ppo(
                     flush=True,
                 )
 
+            if val_env is not None and (
+                update % cfg.val_interval_updates == 0 or update == num_updates
+            ):
+                val_stats = _evaluate_fixed_val(
+                    val_env=val_env,
+                    agent=agent,
+                    device=device,
+                    sea_state_counts=cfg.val_sea_state_counts,
+                    val_seed_base=cfg.val_seed_base,
+                )
+                val_sr = float(val_stats["val_success_rate"])
+                val_crash = float(val_stats["val_crash_rate"])
+                val_ret = float(val_stats["val_mean_return"])
+                val_dist = float(val_stats["val_terminal_dist_m"])
+                val_max_fender = float(val_stats["val_max_fender_force_n"])
+                val_episodes = int(val_stats["val_episodes"])
+                val_score = val_sr * 1000.0 + val_ret - 20.0 * val_crash
+
+                writer.add_scalar("val/success_rate", val_sr, global_step)
+                writer.add_scalar("val/crash_rate", val_crash, global_step)
+                writer.add_scalar("val/mean_return", val_ret, global_step)
+                writer.add_scalar("val/terminal_dist_m", val_dist, global_step)
+
+                is_best = val_score > best_val_score
+                if is_best:
+                    best_val_score = val_score
+                    meta = {
+                        **cfg.extra_meta,
+                        "exp_name": cfg.exp_name,
+                        "stage": current_stage,
+                        "global_step": global_step,
+                        "success_rate": succ_rate,
+                        "mean_return": mean_ret,
+                        "explained_var": explained_var,
+                        "use_privileged_critic": cfg.use_privileged_critic,
+                        "privileged_dim": priv_dim,
+                        "selection": "fixed_val",
+                        "val_success_rate": val_sr,
+                        "val_crash_rate": val_crash,
+                        "val_mean_return": val_ret,
+                        "val_terminal_dist_m": val_dist,
+                        "val_max_fender_force_n": val_max_fender,
+                        "val_episodes": val_episodes,
+                    }
+                    _save_best_checkpoints(
+                        save_root, agent, obs_dim, act_dim, priv_dim, cfg.hidden_dims, meta
+                    )
+
+                val_history.append(
+                    {
+                        "update": update,
+                        "global_step": global_step,
+                        "stage": current_stage,
+                        "dr_scale": cur_dr_scale,
+                        "val_success_rate": val_sr,
+                        "val_crash_rate": val_crash,
+                        "val_mean_return": val_ret,
+                        "val_terminal_dist_m": val_dist,
+                        "val_max_fender_force_n": val_max_fender,
+                        "val_episodes": val_episodes,
+                        "val_score": val_score,
+                        "is_best": is_best,
+                    }
+                )
+                if verbose:
+                    best_tag = " | BEST*" if is_best else ""
+                    print(
+                        f"  [Val  Upd {update:3d}/{num_updates} | step {global_step:7d}] "
+                        f"sr={val_sr*100:5.1f}% | crash={val_crash*100:4.1f}% | "
+                        f"ret={val_ret:6.2f} | dist={val_dist:4.2f}m{best_tag}",
+                        flush=True,
+                    )
+
             # 满足晋级阈值 -> 自动切入下一课程阶段并清空当前阶段统计窗
             if (
                 stage_idx + 1 < len(cfg.curriculum_stages)
@@ -598,6 +784,9 @@ def train_ppo(
                 stage_idx += 1
                 current_stage = cfg.curriculum_stages[stage_idx]
                 envs.call("set_curriculum_stage", current_stage)
+                if cfg.stage_dr_scales:
+                    cur_dr_scale = float(cfg.stage_dr_scales[stage_idx])
+                    envs.call("set_dr_scale", cur_dr_scale)
                 recent_returns.clear()
                 recent_success.clear()
                 recent_crash.clear()
@@ -606,8 +795,9 @@ def train_ppo(
                 recent_max_fender.clear()
                 episodes_in_stage = 0
                 if verbose:
+                    dr_info = f" (dr_scale={cur_dr_scale:.2f})" if cfg.stage_dr_scales else ""
                     print(
-                        f"  >>> [Curriculum Promoted] step={global_step} -> stage='{current_stage}'",
+                        f"  >>> [Curriculum Promoted] step={global_step} -> stage='{current_stage}'{dr_info}",
                         flush=True,
                     )
 
@@ -649,11 +839,14 @@ def train_ppo(
             "final_mean_return": final_meta["mean_return"],
             "best_actor_path": str((save_root / "best_actor.pt").resolve()),
             "history": history,
+            "val_history": val_history,
         }
         with (save_root / "train_summary.json").open("w", encoding="utf-8") as f:
             json.dump(summary, f, ensure_ascii=False, indent=2)
 
         return summary
     finally:
+        if val_env is not None:
+            val_env.close()
         writer.close()
         envs.close()

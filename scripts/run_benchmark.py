@@ -313,17 +313,17 @@ def plot_figure1_sea_state_kpis(report: dict[str, Any], out_path: Path) -> None:
     # 针对集群点采用分象限放射式外引标注（保证近距点永不互相遮挡）
     x_lo_d, x_hi_d = ax_d.get_xlim()
     y_lo_d, y_hi_d = ax_d.get_ylim()
-    # 稍微拓宽下/右留白以容纳优雅引线标签
-    ax_d.set_xlim(max(0.0, x_lo_d - 40.0), x_hi_d + 80.0)
-    ax_d.set_ylim(max(0.0, y_lo_d - 1.6), y_hi_d + 1.2)
+    # 稍微拓宽下/左/右留白以容纳优雅引线标签
+    ax_d.set_xlim(max(0.0, x_lo_d - 95.0), x_hi_d + 80.0)
+    ax_d.set_ylim(max(0.0, y_lo_d - 2.6), y_hi_d + 1.4)
 
     manual_offsets: dict[str, tuple[float, float, str, str]] = {
         "classic_pid": (-18, -4, "right", "center"),
         "priv_h1_dr": (-14, 28, "center", "bottom"),
         "sym_h8_dr": (18, 56, "left", "bottom"),
         "priv_h8_nodr": (68, 12, "left", "bottom"),
-        "calm_ppo": (54, -26, "left", "top"),
-        "priv_h8_dr": (-14, -30, "right", "top"),
+        "calm_ppo": (54, -24, "left", "top"),
+        "priv_h8_dr": (-10, -24, "right", "top"),
     }
     for m, e_v, dur_v, sm_v, sr_v in pts_info:
         mk = m["key"]
@@ -663,6 +663,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--demo-scenario", type=str, default="ood_degraded_plant")
     p.add_argument("--demo-seed", type=int, default=0, help="0 = auto-pick representative seed from report.")
     p.add_argument("--copy-artifacts", action="store_true")
+    p.add_argument(
+        "--artifact-dir",
+        type=str,
+        default=str(DEFAULT_ARTIFACT_DIR),
+        help="Target directory when --copy-artifacts is enabled.",
+    )
     return p.parse_args()
 
 
@@ -732,10 +738,12 @@ def main() -> None:
     plot_figure2_ood_and_trajectories(report, paired_trajs, demo_scen, demo_seed, fig2_path)
     print(f"[OK] Saved figures:\n  - {fig1_path}\n  - {fig2_path}")
 
-    if args.copy_artifacts and DEFAULT_ARTIFACT_DIR.exists():
+    if args.copy_artifacts:
+        artifact_dir = Path(args.artifact_dir)
+        artifact_dir.mkdir(parents=True, exist_ok=True)
         for src in (fig1_path, fig2_path):
-            shutil.copy2(src, DEFAULT_ARTIFACT_DIR / src.name)
-        print(f"[OK] Copied Module 4 figures to artifact dir: {DEFAULT_ARTIFACT_DIR}")
+            shutil.copy2(src, artifact_dir / src.name)
+        print(f"[OK] Copied Module 4 figures to artifact dir: {artifact_dir}")
 
 
 if __name__ == "__main__":

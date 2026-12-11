@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 import numpy as np
 import yaml
 
@@ -310,9 +310,10 @@ class Otter6DOFParams:
     def quad_damping_6dof(self) -> np.ndarray:
         """6-DOF 正值二次非线性阻尼系数 [d_uu, d_vv, d_ww, d_pp, d_qq, d_rr]。"""
         d_lin = self.linear_damping_6dof
-        d_pp = 2.0 * d_lin[3]
-        d_qq = 2.0 * d_lin[4]
-        d_rr = self.yaw_nonlinear_factor * (d_lin[5] / max(self.linear_damping_scale, 1e-6))
+        inv_lin = 1.0 / max(self.linear_damping_scale, 1e-6)
+        d_pp = 2.0 * (d_lin[3] * inv_lin)
+        d_qq = 2.0 * (d_lin[4] * inv_lin)
+        d_rr = self.yaw_nonlinear_factor * (d_lin[5] * inv_lin)
 
         base = np.array(
             [
@@ -364,13 +365,23 @@ def load_raw_physics_config(cfg_path: Path | None = None) -> dict[str, Any]:
         return yaml.safe_load(f)
 
 
+def _scale_range(nom: float, lo_hi: Sequence[float], alpha: float) -> tuple[float, float]:
+    """将域随机化上下界以标称值为中心按比例 alpha ∈ [0, 1] 缩放为严格嵌套区间。"""
+    lo, hi = float(lo_hi[0]), float(lo_hi[1])
+    return (nom + alpha * (lo - nom), nom + alpha * (hi - nom))
+
+
 def build_otter_params(
     cfg_path: Path | None = None,
     randomize: bool = False,
     rng: np.random.Generator | None = None,
     overrides: dict[str, Any] | None = None,
+    dr_scale: float = 1.0,
 ) -> Otter6DOFParams:
     """从 YAML 构建基准或域随机化后的 Otter6DOFParams 实例。"""
+    alpha = float(dr_scale)
+    if not (0.0 <= alpha <= 1.0):
+        raise ValueError(f"dr_scale must be within [0.0, 1.0], got {dr_scale}.")
     raw = load_raw_physics_config(cfg_path)
     sim = raw["simulation"]
     geo = raw["geometry"]
@@ -396,15 +407,19 @@ def build_otter_params(
 
     if randomize:
         gen = rng if rng is not None else np.random.default_rng()
-        payload = float(gen.uniform(*dr["payload_mass_range_kg"]))
-        cg_x = float(gen.uniform(*dr["cg_x_shift_range_m"]))
-        cg_y = float(gen.uniform(*dr["cg_y_shift_range_m"]))
-        fse_factor = float(gen.uniform(*dr["fse_factor_range"]))
-        slosh_mass_ratio = float(gen.uniform(*dr["slosh_mass_ratio_range"]))
-        lin_scale = float(gen.uniform(*dr["linear_damping_scale"]))
-        quad_scale = float(gen.uniform(*dr["quad_damping_scale"]))
-        th_gain = float(gen.uniform(*dr["thruster_gain_scale"]))
-        tau_n = tau_nom * float(gen.uniform(*dr["thruster_tau_scale"]))
+        payload = float(gen.uniform(*_scale_range(payload, dr["payload_mass_range_kg"], alpha)))
+        fill = float(np.clip(payload / 25.0, 0.0, 1.0))
+        cg_factor = 0.20 + 0.80 * fill
+        cg_x = float(gen.uniform(*_scale_range(cg_x, dr["cg_x_shift_range_m"], alpha))) * cg_factor
+        cg_y = float(gen.uniform(*_scale_range(cg_y, dr["cg_y_shift_range_m"], alpha))) * cg_factor
+        fse_factor = float(gen.uniform(*_scale_range(fse_factor, dr["fse_factor_range"], alpha)))
+        slosh_mass_ratio = float(
+            gen.uniform(*_scale_range(slosh_mass_ratio, dr["slosh_mass_ratio_range"], alpha))
+        )
+        lin_scale = float(gen.uniform(*_scale_range(1.0, dr["linear_damping_scale"], alpha)))
+        quad_scale = float(gen.uniform(*_scale_range(1.0, dr["quad_damping_scale"], alpha)))
+        th_gain = float(gen.uniform(*_scale_range(1.0, dr["thruster_gain_scale"], alpha)))
+        tau_n = tau_nom * float(gen.uniform(*_scale_range(1.0, dr["thruster_tau_scale"], alpha)))
 
     params = Otter6DOFParams(
         timestep=float(sim["timestep"]),

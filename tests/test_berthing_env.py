@@ -198,3 +198,84 @@ def test_render_rgb_array_returns_valid_frame() -> None:
         assert frame.std() > 10.0
     finally:
         env.close()
+
+
+def test_rng_stream_decoupling_and_dr_scale_api() -> None:
+    """验证 4 路 RNG 彻底解耦（DR 开/关产生相同波浪与初始位姿）以及默认 dr_scale=1.0 与 set_dr_scale。"""
+    env_nodr = USVBerthingEnv(
+        curriculum_stage="wave_mixed", domain_randomization=False, sensor_noise=False
+    )
+    env_dr = USVBerthingEnv(
+        curriculum_stage="wave_mixed", domain_randomization=True, sensor_noise=False
+    )
+    try:
+        assert env_nodr.dr_scale == pytest.approx(1.0)
+        assert env_dr.dr_scale == pytest.approx(1.0)
+
+        for s in (11, 22, 33, 44):
+            _, info_n = env_nodr.reset(seed=s)
+            _, info_d = env_dr.reset(seed=s)
+
+            # 即使 DR 状态不同，初始位姿、qvel 初速度与海况/波浪谱必须完全一致
+            st_n = env_nodr._last_state
+            st_d = env_dr._last_state
+            assert st_n is not None and st_d is not None
+            assert np.allclose(st_n.pos_world[:2], st_d.pos_world[:2], atol=1e-12)
+            assert st_n.euler_rpy[2] == pytest.approx(st_d.euler_rpy[2], abs=1e-12)
+            assert np.allclose(env_nodr.data.qvel, env_dr.data.qvel, atol=1e-12)
+            assert info_n["sea_state"] == info_d["sea_state"]
+            assert info_n["hs_m"] == pytest.approx(info_d["hs_m"], abs=1e-12)
+            assert info_n["tp_s"] == pytest.approx(info_d["tp_s"], abs=1e-12)
+            assert info_n["wave_dir_deg"] == pytest.approx(info_d["wave_dir_deg"], abs=1e-12)
+            assert info_n["current_speed_mps"] == pytest.approx(
+                info_d["current_speed_mps"], abs=1e-12
+            )
+            if env_nodr.wave_field is not None and env_dr.wave_field is not None:
+                assert np.allclose(
+                    env_nodr.wave_field.omegas, env_dr.wave_field.omegas, atol=1e-12
+                )
+                assert np.allclose(
+                    env_nodr.wave_field.amplitudes, env_dr.wave_field.amplitudes, atol=1e-12
+                )
+                assert np.allclose(
+                    env_nodr.wave_field.dirs, env_dr.wave_field.dirs, atol=1e-12
+                )
+                assert np.allclose(
+                    env_nodr.wave_field.phases, env_dr.wave_field.phases, atol=1e-12
+                )
+
+        # 验证 sensor_noise=True vs False 同种子下不干扰物理/波浪/位姿，仅影响观测
+        env_noisy = USVBerthingEnv(
+            curriculum_stage="wave_mixed", domain_randomization=True, sensor_noise=True
+        )
+        try:
+            obs_clean, info_clean = env_dr.reset(seed=77)
+            obs_noisy, info_noisy = env_noisy.reset(seed=77)
+            assert info_clean["total_mass_kg"] == pytest.approx(info_noisy["total_mass_kg"], abs=1e-12)
+            assert info_clean["hs_m"] == pytest.approx(info_noisy["hs_m"], abs=1e-12)
+            assert np.allclose(env_dr.data.qpos[:2], env_noisy.data.qpos[:2], atol=1e-12)
+            assert not np.allclose(obs_clean, obs_noisy)
+        finally:
+            env_noisy.close()
+
+        # 验证 set_dr_scale 与各课程阶段默认 dr_scale == 1.0（严禁按阶段隐式缩水）
+        for stage in ("wave_mild", "wave_moderate", "wave_rough"):
+            env_st = USVBerthingEnv(curriculum_stage=stage, domain_randomization=True)
+            try:
+                assert env_st.dr_scale == pytest.approx(1.0)
+                _, inf_st = env_st.reset(seed=5)
+                assert inf_st["dr_scale"] == pytest.approx(1.0)
+            finally:
+                env_st.close()
+
+        env_dr.set_dr_scale(0.0)
+        _, inf_zero = env_dr.reset(seed=99)
+        assert inf_zero["dr_scale"] == pytest.approx(0.0)
+        assert inf_zero["total_mass_kg"] == pytest.approx(65.0)
+        assert env_dr.params.linear_damping_scale == pytest.approx(1.0)
+
+        with pytest.raises(ValueError):
+            env_dr.set_dr_scale(1.2)
+    finally:
+        env_nodr.close()
+        env_dr.close()
