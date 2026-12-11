@@ -30,16 +30,25 @@ def test_ppo_symmetric_and_asymmetric_smoke(tmp_path: Path) -> None:
 
         def _factory(rank: int, stage: str) -> USVBerthingEnv:
             del rank
-            return USVBerthingEnv(curriculum_stage=stage, max_episode_steps=40)
+            return USVBerthingEnv(
+                curriculum_stage=stage,
+                history_len=8 if use_priv else 1,
+                domain_randomization=use_priv,
+                sensor_noise=use_priv,
+                max_episode_steps=40,
+            )
 
         summary = train_ppo(_factory, cfg, use_async_vec=False, verbose=False)
         assert summary["total_steps"] == 256
+        assert "explained_var" in summary["history"][-1]
         actor_path = Path(summary["best_actor_path"])
         assert actor_path.exists()
 
-        # 独立加载部署态 Actor，确认仅输入 19 维常规观测即可输出合法推力指令
+        # 独立加载部署态 Actor，确认仅输入常规观测（17D 或 17*8=136D）即可脱离 Critic 独立推理
         actor, _ = load_standalone_actor(actor_path, device="cpu")
-        env = USVBerthingEnv(curriculum_stage="calm_easy")
+        expected_h = 8 if use_priv else 1
+        assert actor.obs_dim == 17 * expected_h
+        env = USVBerthingEnv(curriculum_stage="wave_mixed", history_len=expected_h)
         try:
             obs, _ = env.reset(seed=9)
             act = actor.act_deterministic(obs, device="cpu")

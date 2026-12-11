@@ -1,16 +1,17 @@
 """模块一开环物理试驾验收脚本（6-DOF Fossen 浮力 + 水动力 + 推进器滞后 + 护舷轻触）。
 
-执行 4 项经典海事开环试驾实验，输出 1600x900 (16:9) 高清验收总图：
-  1. 静水直航全速加速 + 停桨滑行衰减（核对 Otter 航速响应与推进器 0.1 s 一阶滞后）
-  2. 原地差速掉头回转（核对双桨差速转向角速度与回转稳定性）
-  3. 6-DOF 垂荡/横摇/纵摇自由衰减试验（核对静水浮力回复与不翻船特性）
-  4. 低速轻触左侧橡胶护舷试验（核对弹性缓冲法向撞击力与零混凝土穿模）
+输出 IEEE T-RO / Ocean Engineering 顶刊规范 16:9 高清图（2400×1350, 150 DPI, 纯白底）：
+  (a) 静水直航满推加速与停桨滑行衰减（含推进器 0.1 s 一阶滞后）；
+  (b) 双桨差速原地回转响应；
+  (c) 6-DOF 垂荡/横摇/纵摇静水自由衰减；
+  (d) 低速轻触弹性橡胶护舷法向接触力与横摇耦合响应。
 """
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import shutil
 import matplotlib
 
 matplotlib.use("Agg")
@@ -20,15 +21,21 @@ import numpy as np
 
 import marine_visdock
 from marine_visdock.physics import Fossen6DOFHydrodynamics, build_otter_params, read_berth_contacts
+from marine_visdock.viz import (
+    PUB_COLORS,
+    apply_pub_style,
+    set_panel_title,
+    style_ax,
+    style_twin_ax,
+)
+
+ARTIFACT_DIR = Path(
+    r"C:\Users\wangp\.gemini\antigravity\brain\0d2f9055-efce-4ba6-b670-226e0b3a7fd7"
+)
 
 
-def _configure_matplotlib_chinese() -> None:
-    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
-    plt.rcParams["axes.unicode_minus"] = False
-
-
-def run_open_loop_trials(out_path: Path) -> dict[str, float]:
-    _configure_matplotlib_chinese()
+def run_open_loop_trials(out_path: Path, copy_artifact: bool = False) -> dict[str, float]:
+    apply_pub_style()
     xml_path = str(marine_visdock.ASSETS_DIR / "usv_berthing.xml")
     model = mujoco.MjModel.from_xml_path(xml_path)
     data = mujoco.MjData(model)
@@ -37,7 +44,7 @@ def run_open_loop_trials(out_path: Path) -> dict[str, float]:
     hydro.sync_to_mujoco(model)
     dt = float(model.opt.timestep)
 
-    # ===== 试驾 1：静水直航加速 (0~6s 满前推) + 停桨滑行 (6~12s 零推力) =====
+    # ===== 试驾 1：静水直航加速 (0~6 s 满前推) + 停桨滑行 (6~12 s 零推力) =====
     hydro.reset(model, data, pos_xyz=(-20.0, 0.0, 0.0), rpy=(0.0, 0.0, 0.0))
     n1 = 1200
     t1 = np.arange(n1) * dt
@@ -50,7 +57,7 @@ def run_open_loop_trials(out_path: Path) -> dict[str, float]:
         thrust_act1[k] = st.thrust_actual[0]
         pitch1[k] = np.rad2deg(st.euler_rpy[1])
 
-    # ===== 试驾 2：原地差速转向（左 -45N, 右 +45N 持续 5s） =====
+    # ===== 试驾 2：原地差速转向（左 -45 N, 右 +45 N 持续 5 s） =====
     hydro.reset(model, data, pos_xyz=(-8.0, 0.0, 0.0), rpy=(0.0, 0.0, 0.0))
     n2 = 500
     t2 = np.arange(n2) * dt
@@ -60,7 +67,7 @@ def run_open_loop_trials(out_path: Path) -> dict[str, float]:
         yaw_deg2[k] = np.rad2deg(st.euler_rpy[2])
         r_deg2[k] = np.rad2deg(st.vel_body[5])
 
-    # ===== 试驾 3：6-DOF 垂荡 (+12cm) + 横摇 (+15°) + 纵摇 (-6°) 自由衰减 =====
+    # ===== 试驾 3：6-DOF 垂荡 (+12 cm) + 横摇 (+15°) + 纵摇 (-6°) 自由衰减 =====
     hydro.reset(
         model,
         data,
@@ -91,94 +98,123 @@ def run_open_loop_trials(out_path: Path) -> dict[str, float]:
         y_pos4[k] = st.pos_world[1]
         roll_deg4[k] = np.rad2deg(st.euler_rpy[0])
 
-    # ===== 绘制 1600x900 (16:9) 学术规范 2x2 物理验收总图 =====
-    fig, axes = plt.subplots(2, 2, figsize=(16.0, 9.0), dpi=100, facecolor="#F8FAFC")
-    fig.suptitle(
-        "模块一 6-DOF Fossen 无人船物理仿真底座开环试驾验收曲线（基准载荷 65 kg）",
-        fontsize=15,
-        fontweight="bold",
-        color="#0F172A",
-        y=0.975,
-    )
+    # ===== 绘制顶刊规范 16:9 (2400×1350, 150 DPI) 2×2 学术图 =====
+    fig, axes = plt.subplots(2, 2, figsize=(16.0, 9.0), dpi=150, facecolor="#FFFFFF")
 
-    # Panel 1: 直航加速与停桨滑行
+    # (a) 直航满推加速与停桨滑行
     ax = axes[0, 0]
-    ax.set_facecolor("#FFFFFF")
-    l1 = ax.plot(t1, u1, color="#0284C7", lw=2.4, label="纵荡航速 u (m/s)")
-    ax.axvline(6.0, color="#64748B", ls="--", lw=1.2, alpha=0.8)
-    ax.text(
-        6.35,
-        float(u1.max()) * 0.88,
-        "t=6s 停桨滑行",
-        fontsize=9.5,
-        color="#334155",
-        bbox={"boxstyle": "round,pad=0.25", "facecolor": "#F1F5F9", "edgecolor": "#CBD5E1"},
-    )
-    ax.set_title("1. 静水直航全速加速与停桨滑行", fontsize=11.5, fontweight="bold", pad=8)
-    ax.set_xlabel("时间 t (s)")
-    ax.set_ylabel("航速 u (m/s)", color="#0284C7")
-    ax.grid(True, ls=":", alpha=0.55)
+    style_ax(ax, twin_right=True)
+    l1 = ax.plot(t1, u1, color=PUB_COLORS["navy"], lw=2.1, label="纵荡航速 $u$ (m/s)")
+    ax.axvline(6.0, color=PUB_COLORS["muted"], ls="--", lw=1.0)
+    ax.text(6.48, float(u1.max()) * 0.96, r"$t = 6\ \mathrm{s}$ 停桨滑行", fontsize=8.8, color="#374151", va="top")
+    ax.set_xlabel("时间 $t$ (s)")
+    ax.set_ylabel("纵荡航速 $u$ (m/s)", color=PUB_COLORS["navy"])
+    ax.tick_params(axis="y", colors=PUB_COLORS["navy"])
+    ax.set_xlim(0.0, 12.0)
+    ax.set_ylim(-0.08, float(u1.max()) * 1.14)
+
     ax_r = ax.twinx()
-    l2 = ax_r.plot(t1, thrust_cmd1, color="#94A3B8", ls=":", lw=1.5, label="单桨指令推力 (N)")
-    l3 = ax_r.plot(t1, thrust_act1, color="#EA580C", lw=1.8, alpha=0.85, label="实际推力（含 0.1s 滞后）")
-    ax_r.set_ylabel("单桨推力 (N)", color="#EA580C")
+    style_twin_ax(ax_r, PUB_COLORS["ochre"])
+    l2 = ax_r.plot(t1, thrust_cmd1, color=PUB_COLORS["muted"], ls=":", lw=1.35, label="指令推力 $T_{\\mathrm{cmd}}$ (N)")
+    l3 = ax_r.plot(t1, thrust_act1, color=PUB_COLORS["ochre"], lw=1.8, alpha=0.92, label="实际推力 $T$ (含 0.1 s 滞后)")
+    ax_r.set_ylabel("单桨推力 $T$ (N)")
+    ax_r.set_ylim(-5.0, 138.0)
+
     lines = l1 + l2 + l3
-    ax.legend(lines, [ln.get_label() for ln in lines], loc="upper right", fontsize=8.8, framealpha=0.92)
+    ax.legend(lines, [ln.get_label() for ln in lines], loc="upper right", frameon=True)
+    set_panel_title(ax, "(a)", "静水直航满推加速与停桨滑行响应")
 
-    # Panel 2: 原地差速掉头
+    # (b) 原地差速转向
     ax = axes[0, 1]
-    ax.set_facecolor("#FFFFFF")
-    l1 = ax.plot(t2, r_deg2, color="#7C3AED", lw=2.3, label="艏摇角速度 r (°/s)")
-    ax.set_title("2. 原地差速转向（左桨 -45 N / 右桨 +45 N）", fontsize=11.5, fontweight="bold", pad=8)
-    ax.set_xlabel("时间 t (s)")
-    ax.set_ylabel("转首角速度 (°/s)", color="#7C3AED")
-    ax.grid(True, ls=":", alpha=0.55)
+    style_ax(ax, twin_right=True)
+    l1 = ax.plot(t2, r_deg2, color=PUB_COLORS["teal"], lw=2.1, label="艏摇角速度 $r$ (°/s)")
+    ax.set_xlabel("时间 $t$ (s)")
+    ax.set_ylabel("艏摇角速度 $r$ (°/s)", color=PUB_COLORS["teal"])
+    ax.tick_params(axis="y", colors=PUB_COLORS["teal"])
+    ax.set_xlim(0.0, 5.0)
+    ax.set_ylim(-0.6, float(r_deg2.max()) * 1.16)
+
     ax_r = ax.twinx()
-    l2 = ax_r.plot(t2, np.rad2deg(np.unwrap(np.deg2rad(yaw_deg2))), color="#059669", lw=2.0, ls="--", label="累计转角 ψ (°)")
-    ax_r.set_ylabel("累计航向角 (°)", color="#059669")
+    style_twin_ax(ax_r, PUB_COLORS["steel"])
+    yaw_unwrapped = np.rad2deg(np.unwrap(np.deg2rad(yaw_deg2)))
+    l2 = ax_r.plot(t2, yaw_unwrapped, color=PUB_COLORS["steel"], lw=1.9, ls="--", label="累计航向角 $\\psi$ (°)")
+    ax_r.set_ylabel("累计航向角 $\\psi$ (°)")
+    ax_r.set_ylim(-3.0, float(yaw_unwrapped.max()) * 1.16)
+
     lines = l1 + l2
-    ax.legend(lines, [ln.get_label() for ln in lines], loc="lower right", fontsize=9.0, framealpha=0.92)
+    ax.legend(lines, [ln.get_label() for ln in lines], loc="lower right", frameon=True)
+    set_panel_title(ax, "(b)", r"双桨差速原地回转响应 ($T_L = -45\ \mathrm{N},\ T_R = +45\ \mathrm{N}$)")
 
-    # Panel 3: 6-DOF 垂荡/横摇/纵摇自由衰减
+    # (c) 6-DOF 静水浮力与稳性自由衰减
     ax = axes[1, 0]
-    ax.set_facecolor("#FFFFFF")
-    ax.plot(t3, roll_deg3, color="#DC2626", lw=2.2, label="横摇角 Roll (°)")
-    ax.plot(t3, pitch_deg3, color="#D97706", lw=2.0, label="纵摇角 Pitch (°)")
-    ax.axhline(0.0, color="#94A3B8", lw=1.0)
-    ax.set_title("3. 6-DOF 静水浮力回复与摇荡自由衰减（初始 z=+12cm, Roll=15°, Pitch=-6°）", fontsize=11.0, fontweight="bold", pad=8)
-    ax.set_xlabel("时间 t (s)")
-    ax.set_ylabel("姿态角 (°)")
-    ax.grid(True, ls=":", alpha=0.55)
-    ax_r = ax.twinx()
-    l_z = ax_r.plot(t3, z_cm3, color="#0284C7", lw=2.0, ls="-.", label="垂荡高度 z (cm)")
-    ax_r.set_ylabel("垂荡高度 (cm)", color="#0284C7")
-    h1, lab1 = ax.get_legend_handles_labels()
-    h2, lab2 = ax_r.get_legend_handles_labels()
-    ax.legend(h1 + h2, lab1 + lab2, loc="upper right", fontsize=9.0, framealpha=0.92)
+    style_ax(ax, twin_right=True)
+    ax.axhline(0.0, color=PUB_COLORS["muted"], lw=0.75, ls="-")
+    l1 = ax.plot(t3, roll_deg3, color=PUB_COLORS["crimson"], lw=2.0, label="横摇角 $\\varphi$ (°)")
+    l2 = ax.plot(t3, pitch_deg3, color=PUB_COLORS["ochre"], lw=1.9, ls="--", label="纵摇角 $\\theta$ (°)")
+    ax.set_xlabel("时间 $t$ (s)")
+    ax.set_ylabel("横摇 / 纵摇倾角 (°)")
+    ax.set_xlim(0.0, 4.0)
+    ax.set_ylim(-7.8, 17.2)
 
-    # Panel 4: 低速轻触左侧橡胶护舷
+    ax_r = ax.twinx()
+    style_twin_ax(ax_r, PUB_COLORS["steel"])
+    l3 = ax_r.plot(t3, z_cm3, color=PUB_COLORS["steel"], lw=1.85, ls="-.", label="垂荡位移 $z$ (cm)")
+    ax_r.set_ylabel("垂荡位移 $z$ (cm)")
+    ax_r.set_ylim(-4.8, 13.8)
+
+    lines = l1 + l2 + l3
+    ax.legend(lines, [ln.get_label() for ln in lines], loc="upper right", frameon=True)
+    set_panel_title(ax, "(c)", r"6-DOF 静水自由衰减 ($z_0=+12\ \mathrm{cm},\ \varphi_0=15^\circ,\ \theta_0=-6^\circ$)")
+
+    # (d) 低速轻触左侧橡胶护舷接触力与姿态耦合
     ax = axes[1, 1]
-    ax.set_facecolor("#FFFFFF")
-    ax.plot(t4, f_fender4, color="#EA580C", lw=2.3, label="橡胶护舷法向缓冲力 (N)")
-    ax.plot(t4, f_dock4, color="#1E293B", lw=1.8, ls="--", label="混凝土码头撞击力 (N)（应为 0）")
-    ax.axhline(params.safe_contact_force_n, color="#16A34A", ls=":", lw=1.5, label=f"安全轻触上限 ({params.safe_contact_force_n:.0f} N)")
-    ax.set_title("4. 低速轻触左侧橡胶护舷接触力与姿态响应（自由水域进近）", fontsize=11.5, fontweight="bold", pad=8)
-    ax.set_xlabel("时间 t (s)")
-    ax.set_ylabel("法向接触力 (N)")
-    ax.set_ylim(-5.0, max(175.0, float(f_fender4.max()) * 1.25))
-    ax.grid(True, ls=":", alpha=0.55)
-    ax_r = ax.twinx()
-    ax_r.plot(t4, roll_deg4, color="#6366F1", lw=1.6, alpha=0.8, label="碰触时横摇角 (°)")
-    ax_r.set_ylabel("横摇角 (°)", color="#6366F1")
-    ax_r.set_ylim(-6.0, 6.0)
-    h1, lab1 = ax.get_legend_handles_labels()
-    h2, lab2 = ax_r.get_legend_handles_labels()
-    ax.legend(h1 + h2, lab1 + lab2, loc="upper right", fontsize=8.6, framealpha=0.92)
+    style_ax(ax, twin_right=True)
+    l1 = ax.plot(t4, f_fender4, color=PUB_COLORS["ochre"], lw=2.1, label="橡胶护舷法向缓冲力 $F_{\\mathrm{fender}}$ (N)")
+    l2 = ax.plot(t4, f_dock4, color=PUB_COLORS["navy"], lw=1.4, ls="--", label="混凝土码头接触力 $F_{\\mathrm{dock}}$ (N)")
+    ax.axhline(params.safe_contact_force_n, color=PUB_COLORS["teal"], ls=":", lw=1.2)
+    ax.text(
+        4.92,
+        params.safe_contact_force_n + 3.5,
+        f"安全轻触上限 ({params.safe_contact_force_n:.0f} N)",
+        fontsize=8.3,
+        color=PUB_COLORS["teal"],
+        ha="right",
+        va="bottom",
+    )
+    # 标出接触峰值（置于紫线下方空白区，零遮挡）
+    pk_idx = int(np.argmax(f_fender4))
+    ax.scatter([t4[pk_idx]], [f_fender4[pk_idx]], color=PUB_COLORS["ochre"], s=32, zorder=5)
+    ax.annotate(
+        f"峰值 {f_fender4[pk_idx]:.1f} N",
+        xy=(t4[pk_idx], f_fender4[pk_idx]),
+        xytext=(t4[pk_idx] - 1.15, 42.0),
+        fontsize=8.5,
+        color="#374151",
+        arrowprops=dict(arrowstyle="-|>", color=PUB_COLORS["slate"], lw=0.85),
+    )
+    ax.set_xlabel("时间 $t$ (s)")
+    ax.set_ylabel("法向接触力 $F_n$ (N)")
+    ax.set_xlim(0.0, 5.0)
+    ax.set_ylim(-6.0, 172.0)
 
-    plt.tight_layout(rect=(0.0, 0.0, 1.0, 0.945))
+    ax_r = ax.twinx()
+    style_twin_ax(ax_r, PUB_COLORS["plum"])
+    l3 = ax_r.plot(t4, roll_deg4, color=PUB_COLORS["plum"], lw=1.6, alpha=0.88, label="轻触期横摇角 $\\varphi$ (°)")
+    ax_r.set_ylabel("横摇角 $\\varphi$ (°)")
+    ax_r.set_ylim(-1.2, 1.2)
+
+    lines = l1 + l2 + l3
+    ax.legend(lines, [ln.get_label() for ln in lines], loc="upper left", frameon=True)
+    set_panel_title(ax, "(d)", "低速轻触弹性橡胶护舷接触力与横摇耦合响应")
+
+    fig.subplots_adjust(left=0.055, right=0.945, top=0.945, bottom=0.075, wspace=0.25, hspace=0.31)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=100)
+    fig.savefig(out_path, dpi=150)
     plt.close(fig)
+
+    if copy_artifact:
+        ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out_path, ARTIFACT_DIR / out_path.name)
 
     summary = {
         "max_cruise_speed_mps": float(u1.max()),
@@ -194,7 +230,7 @@ def run_open_loop_trials(out_path: Path) -> dict[str, float]:
     print("=== Open-Loop 6-DOF Sea Trial Summary ===")
     for k, v in summary.items():
         print(f"  {k:30s}: {v:.4f}")
-    print(f"[OK] Saved verification plot: {out_path}")
+    print(f"[OK] Saved publication plot: {out_path}")
     return summary
 
 
@@ -206,8 +242,9 @@ def main() -> None:
         default=marine_visdock.RUNS_DIR / "previews" / "open_loop_6dof_validation.png",
         help="Output PNG path",
     )
+    parser.add_argument("--copy-artifact", action="store_true")
     args = parser.parse_args()
-    run_open_loop_trials(args.out)
+    run_open_loop_trials(args.out, copy_artifact=args.copy_artifact)
 
 
 if __name__ == "__main__":

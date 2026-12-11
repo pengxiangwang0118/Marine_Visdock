@@ -3,8 +3,9 @@
 核心设计要点：
   1. 严格区分常规船载传感器观测（obs，默认 17 维：GNSS/IMU 位姿速度与上一拍动作指令，
      不含实船难以配备的轴推力计读数，可选注入工程级传感器噪声）与特权真值信息
-     （info["privileged_obs"]，20 维：含质量/偏载/自由液面稳性偏移、湿垃圾实时晃荡位移、
-     海流速度、6-DOF 瞬时波浪载荷与护舷/码头碰撞力），训练期与部署期信息彻底解耦；
+     （info["privileged_obs"]，28 维：含质量/偏载/自由液面稳性偏移、真实推进器滞后推力、
+     湿垃圾实时晃荡位移与速度、海流速度、海况统计谱参数、6-DOF 瞬时波浪载荷与护舷/码头
+     碰撞力），训练期与部署期信息彻底解耦；
   2. 原生内置 6-DOF 随机方向波浪（JONSWAP 谱一阶高频摇荡 + 二阶慢漂）与定常海流扰动，
      同时保留外部 disturbance_fn 回调扩展接口；
   3. 采用“椭圆中心线势能靠近 + 航向平滑对准 + 三重精停减速 + 连续停稳大额奖励 +
@@ -39,7 +40,7 @@ DisturbanceFn = Callable[[float, USVState6DOF], tuple[np.ndarray, np.ndarray]]
 
 SINGLE_OBS_DIM = 17
 LEGACY_THRUST_OBS_DIM = 19
-PRIVILEGED_OBS_DIM = 20
+PRIVILEGED_OBS_DIM = 28
 
 
 def wrap_angle_rad(angle: float) -> float:
@@ -210,12 +211,20 @@ class USVBerthingEnv(gym.Env):
         self.curriculum_stage = stage
 
     def _resolve_sea_state_name(self, options: dict[str, Any] | None) -> str:
-        """确定当前回合使用的海况名称：options > 显式覆写 > 课程阶段默认 > calm。"""
+        """确定当前回合使用的海况名称：options > 显式覆写 > 课程阶段概率分布/默认 > calm。"""
         if options and "sea_state" in options and options["sea_state"] is not None:
             return str(options["sea_state"])
         if self.sea_state_override is not None:
             return str(self.sea_state_override)
         stage_cfg = self.env_cfg["curriculum_stages"][self.curriculum_stage]
+        if "sea_state_probs" in stage_cfg and stage_cfg["sea_state_probs"]:
+            names = list(stage_cfg["sea_state_probs"].keys())
+            probs = np.asarray(
+                [float(stage_cfg["sea_state_probs"][k]) for k in names], dtype=np.float64
+            )
+            probs = probs / np.sum(probs)
+            idx = int(self.np_random.choice(len(names), p=probs))
+            return str(names[idx])
         return str(stage_cfg.get("sea_state", "calm"))
 
     def _action_to_thrust_n(self, action: np.ndarray) -> np.ndarray:
@@ -330,27 +339,53 @@ class USVBerthingEnv(gym.Env):
         return np.concatenate(list(self._obs_history), axis=0).astype(np.float32, copy=False)
 
     def _build_privileged_obs(self) -> np.ndarray:
-        """构建 20 维特权真值向量（仅通过 info 传递给训练期 Critic，绝不混入 Actor 观测）。
+        """构建 28 维完整特权真值向量（仅通过 info 传递给训练期 Critic，绝不混入 Actor 观测）。
 
-        结构：
-          - 8D 船体物理/偏载/自由液面稳性偏移 (params.privileged_vector)
-          - 2D 舱内湿垃圾动态晃荡位移 [eta_sx / 0.30, eta_sy / 0.18]
-          - 2D 定常海流世界速度 [v_cx, v_cy]
-          - 6D 6-DOF 瞬时波浪载荷（一阶 + 二阶慢漂）归一化
-          - 2D 护舷与混凝土码头瞬时法向碰撞力归一化
+        结构（构成仿真动力学闭合马尔可夫状态）：
+          - [0:8]   8D 船体物理/偏载/自由液面稳性偏移 (params.privileged_vector)
+          - [8:10]  2D 推进器一阶滞后后的真实瞬时推力 [T_L / 120, T_R / 120]
+          - [10:14] 4D 舱内湿垃圾动态晃荡完整相空间 [eta_x, eta_y, dot_eta_x, dot_eta_y] 归一化
+          - [14:16] 2D 定常海流世界速度 [v_cx, v_cy]
+          - [16:20] 4D 海况谱宏观统计真值 [Hs / 0.5, Tp / 5.0, cos(beta_w), sin(beta_w)]
+          - [20:26] 6D 6-DOF 瞬时波浪载荷（一阶高频 + 二阶慢漂）归一化
+          - [26:28] 2D 护舷与混凝土码头瞬时法向碰撞力归一化
         """
         phys_priv = self.params.privileged_vector()  # 8D
-        slosh_priv = np.array(
-            [
-                self.hydro.slosh_pos[0] / max(self.params.slosh_max_disp_x, 1e-3),
-                self.hydro.slosh_pos[1] / max(self.params.slosh_max_disp_y, 1e-3),
-            ],
-            dtype=np.float32,
+        thrust_priv = np.clip(self.hydro.thrust_actual / 120.0, -2.0, 2.0).astype(
+            np.float32
         )  # 2D
+        vx_scale = max(self.params.slosh_omega_x * self.params.slosh_max_disp_x, 0.2)
+        vy_scale = max(self.params.slosh_omega_y * self.params.slosh_max_disp_y, 0.2)
+        slosh_priv = np.clip(
+            np.array(
+                [
+                    self.hydro.slosh_pos[0] / max(self.params.slosh_max_disp_x, 1e-3),
+                    self.hydro.slosh_pos[1] / max(self.params.slosh_max_disp_y, 1e-3),
+                    self.hydro.slosh_vel[0] / vx_scale,
+                    self.hydro.slosh_vel[1] / vy_scale,
+                ],
+                dtype=np.float64,
+            ),
+            -5.0,
+            5.0,
+        ).astype(np.float32)  # 4D
         cur_priv = np.array(
             [self._last_current[0] / 1.0, self._last_current[1] / 1.0],
             dtype=np.float32,
         )  # 2D
+        if self.wave_field is not None and self.wave_field.sample.hs_m > 1e-6:
+            smp = self.wave_field.sample
+            sea_priv = np.array(
+                [
+                    smp.hs_m / 0.5,
+                    smp.tp_s / 5.0,
+                    np.cos(smp.wave_dir_rad),
+                    np.sin(smp.wave_dir_rad),
+                ],
+                dtype=np.float32,
+            )  # 4D
+        else:
+            sea_priv = np.zeros(4, dtype=np.float32)  # 4D
         wave_scale = np.array([100.0, 100.0, 400.0, 120.0, 200.0, 60.0], dtype=np.float64)
         wave_priv = np.clip(self._last_wave_wrench / wave_scale, -5.0, 5.0).astype(np.float32)  # 6D
         contact_priv = np.array(
@@ -360,7 +395,10 @@ class USVBerthingEnv(gym.Env):
             ],
             dtype=np.float32,
         )  # 2D
-        return np.concatenate([phys_priv, slosh_priv, cur_priv, wave_priv, contact_priv], axis=0)
+        return np.concatenate(
+            [phys_priv, thrust_priv, slosh_priv, cur_priv, sea_priv, wave_priv, contact_priv],
+            axis=0,
+        )
 
     def _is_within_berth_criteria(self, state: USVState6DOF) -> bool:
         """判断当前单帧是否同时满足精准靠泊的位置、航向与低速停稳判据。"""

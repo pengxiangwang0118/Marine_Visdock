@@ -1,14 +1,14 @@
 """6-DOF 随机波浪、湿垃圾类自由液面晃荡海试验证与静水 PPO 抗浪压力测试脚本。
 
-产出两张 16:9 高清（1600x900）专业诊断图（同时输出 JSON 统计报告）：
+产出两张 IEEE T-RO / Ocean Engineering 顶刊规范 16:9 高清图（2400×1350, 150 DPI, 纯白底）：
   1. wave_and_sloshing_sea_trials.png:
-       (a) JONSWAP 瞬时波场等高线与统计有效波高核验；
-       (b) 顶浪 vs 横浪 6-DOF 横摇/纵摇/垂荡方向性响应对比；
-       (c) 满载湿垃圾类自由液面效应（FSE + 动态晃荡 + 横向偏载）对比；
-       (d) 四级海况 12 秒无推力漂移轨迹与最大倾角对比。
+       (a) JONSWAP 短峰方向波面高程等高线与统计有效波高核验；
+       (b) 顶浪与横浪 6-DOF 摇荡方向性响应对比；
+       (c) 满载 80 kg 湿垃圾类自由液面效应（FSE + 晃荡 + 偏载）耦合对比；
+       (d) 分级海况 12 s 无推力波流耦合漂移轨迹对比。
   2. calm_ppo_wave_stress_test.png:
-       加载静水基线 Actor，在静水/微浪/中浪/大浪下各跑 30 回合批量测试，
-       直观对比轨迹漂偏、成功率崩塌与撞击风险上升，定量证明特权抗浪学习的必要性。
+       加载静水基线 Actor，在四级海况下展示同起点靠泊轨迹漂偏、含 Wilson 95% 置信区间的
+       批量统计退化与终端误差/峰值撞击力恶化规律。
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ import time
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import mujoco
 import numpy as np
@@ -32,9 +31,18 @@ from marine_visdock.physics import (
     build_otter_params,
     build_wave_current_field,
 )
-
-plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
-plt.rcParams["axes.unicode_minus"] = False
+from marine_visdock.viz import (
+    PUB_COLORS,
+    add_wave_vector_inset,
+    apply_pub_style,
+    draw_catamaran_hull,
+    draw_harbor_plan,
+    marine_wave_cmap,
+    set_panel_title,
+    style_ax,
+    style_twin_ax,
+    wilson_ci,
+)
 
 XML_PATH = str(marine_visdock.ASSETS_DIR / "usv_berthing.xml")
 ARTIFACT_DIR = Path(
@@ -121,54 +129,59 @@ def _run_open_loop_wave(
 
 
 def generate_sea_trials_figure(save_paths: list[Path]) -> dict[str, dict[str, float]]:
-    """绘制 16:9 2x2 专业波浪与湿垃圾自由液面海试验证图。"""
-    fig, axes = plt.subplots(2, 2, figsize=(16, 9), dpi=100)
-    fig.patch.set_facecolor("#F8FAFC")
+    """绘制顶刊规范 16:9 (2400×1350) 2×2 波浪与湿垃圾自由液面海试验证图。"""
+    apply_pub_style()
+    fig, axes = plt.subplots(2, 2, figsize=(16.0, 9.0), dpi=150, facecolor="#FFFFFF")
 
-    # ---- 子图 (a): JONSWAP 瞬时波面高程俯视等高线 ----
+    # ---- (a) JONSWAP 短峰方向波面高程等高线（纵横比精准匹配子图，零侧边空洞） ----
     ax = axes[0, 0]
     wave_vis = build_wave_current_field(
         "moderate",
         rng=np.random.default_rng(42),
         overrides={"hs_m": 0.28, "tp_s": 3.0, "wave_dir_deg": 65.0, "dir_spreading_deg": 15.0},
     )
-    xs = np.linspace(-10.0, 4.0, 140)
-    ys = np.linspace(-5.5, 5.5, 110)
+    xs = np.linspace(-7.6, 3.6, 180)
+    ys = np.linspace(-3.3, 3.3, 120)
     xx, yy = np.meshgrid(xs, ys)
     eta_grid = wave_vis.surface_elevation(xx, yy, 4.0)
-    # 120s 统计有效波高核验
     eta_t = [wave_vis.surface_elevation(0.0, 0.0, t) for t in np.linspace(0.0, 120.0, 1200)]
     hs_est = 4.0 * float(np.std(eta_t))
 
-    cf = ax.contourf(xx, yy, eta_grid, levels=25, cmap="RdBu_r", vmin=-0.22, vmax=0.22)
-    cbar = fig.colorbar(cf, ax=ax, fraction=0.046, pad=0.03)
-    cbar.set_label("波面高程 η (m)", fontsize=9)
-    # 标出波浪传播主方向箭头与 2m 双体船尺寸参考框
+    cmap_wave = marine_wave_cmap()
+    levels = np.linspace(-0.18, 0.18, 25)
+    cf = ax.contourf(xx, yy, eta_grid, levels=levels, cmap=cmap_wave, extend="both")
+    ax.contour(xx, yy, eta_grid, levels=levels[::3], colors="#1F2937", linewidths=0.35, alpha=0.32)
+    cbar = fig.colorbar(cf, ax=ax, fraction=0.042, pad=0.025)
+    cbar.set_label(r"波面高程 $\eta$ (m)", fontsize=9.2)
+    cbar.ax.tick_params(labelsize=8.5, direction="in")
+    cbar.outline.set_linewidth(0.7)
+
+    # 真实比例双体船廓线与克制波向矢量
+    draw_catamaran_hull(
+        ax, 0.0, 0.0, 0.0, color="#1F2937", alpha=0.72, edgecolor="#FFFFFF", lw=1.0, zorder=6
+    )
+    ax.text(0.0, -1.05, r"$2.00\ \mathrm{m} \times 1.08\ \mathrm{m}$ 船体尺度", fontsize=8.3, color="#111827", ha="center", va="top")
     ax.annotate(
         "",
-        xy=(-4.8, 3.8),
-        xytext=(-7.6, 1.5),
-        arrowprops={"arrowstyle": "->,head_width=0.35,head_length=0.5", "color": "#0F172A", "lw": 2.2},
+        xy=(-4.7, 2.35),
+        xytext=(-6.3, 0.75),
+        arrowprops=dict(arrowstyle="-|>,head_width=0.22,head_length=0.38", color="#111827", lw=1.6),
     )
-    ax.text(-7.8, 4.15, "主浪向 65° (短峰 ±15°)", fontsize=9, fontweight="bold", color="#0F172A",
-            bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "alpha": 0.85, "edgecolor": "#CBD5E1"})
-    boat_rect = patches.Rectangle((-1.0, -0.54), 2.0, 1.08, linewidth=2.0, edgecolor="#FACC15",
-                                  facecolor="#0F172A", alpha=0.55)
-    ax.add_patch(boat_rect)
-    ax.text(0.0, -1.25, "2.0m × 1.08m 清洁船尺度", fontsize=8.5, ha="center", color="#0F172A",
-            bbox={"boxstyle": "round,pad=0.2", "facecolor": "#FEF9C3", "alpha": 0.9, "edgecolor": "#CA8A04"})
-    ax.set_title(
-        f"(a) JONSWAP 方向波场快照 (目标 Hs=0.28m, 120s实测 4σ={hs_est:.3f}m, Tp=3.0s)",
-        fontsize=11,
-        fontweight="bold",
-        pad=8,
-    )
-    ax.set_xlabel("世界 X (m)", fontsize=9.5)
-    ax.set_ylabel("世界 Y (m)", fontsize=9.5)
-    ax.set_aspect("equal", adjustable="box")
+    ax.text(-6.95, 2.52, r"主浪向 $65^\circ$ (短峰 $\pm 15^\circ$)", fontsize=8.5, color="#111827")
 
-    # ---- 子图 (b): 顶浪 vs 横浪 6-DOF 方向性摇荡对比 ----
+    style_ax(ax, grid_axis=None, box=True)
+    ax.set_xlabel(r"世界坐标 $X$ (m)")
+    ax.set_ylabel(r"世界坐标 $Y$ (m)")
+    ax.set_aspect("equal", adjustable="box")
+    set_panel_title(
+        ax,
+        "(a)",
+        rf"JONSWAP 方向波场 ($H_s=0.28\ \mathrm{{m}},\ T_p=3.0\ \mathrm{{s}},\ 4\sigma={hs_est:.3f}\ \mathrm{{m}}$)",
+    )
+
+    # ---- (b) 顶浪 vs 横浪 6-DOF 方向性摇荡对比 ----
     ax = axes[0, 1]
+    style_ax(ax)
     head_s, head_m = _run_open_loop_wave(
         "moderate",
         duration_s=12.0,
@@ -181,22 +194,29 @@ def generate_sea_trials_figure(save_paths: list[Path]) -> dict[str, dict[str, fl
         seed=12,
         wave_overrides={"hs_m": 0.28, "tp_s": 2.8, "wave_dir_deg": 90.0, "dir_spreading_deg": 0.0, "current_speed_mps": 0.0},
     )
-    ax.plot(beam_s["t"], beam_s["roll_deg"], color="#DC2626", lw=2.0,
-            label=f"横浪 90° 横摇 φ (峰值 {beam_m['max_roll_deg']:.1f}°)")
-    ax.plot(head_s["t"], head_s["pitch_deg"], color="#2563EB", lw=2.0,
-            label=f"顶浪 180° 纵摇 θ (峰值 {head_m['max_pitch_deg']:.1f}°)")
-    ax.plot(head_s["t"], head_s["roll_deg"], color="#94A3B8", lw=1.4, ls="--",
-            label=f"顶浪 180° 横摇 φ (峰值 {head_m['max_roll_deg']:.2f}° ≈ 0)")
-    ax.axhline(0.0, color="#CBD5E1", lw=0.9)
-    ax.set_title("(b) 顶浪 vs 横浪 6-DOF 摇荡方向性验证 (Hs=0.28m, Tp=2.8s)", fontsize=11, fontweight="bold", pad=8)
-    ax.set_xlabel("时间 t (s)", fontsize=9.5)
-    ax.set_ylabel("摇荡倾角 (deg)", fontsize=9.5)
-    ax.set_ylim(-14.0, 14.0)
-    ax.grid(True, linestyle=":", alpha=0.6)
-    ax.legend(loc="upper right", fontsize=8.8, framealpha=0.92)
+    ax.axhline(0.0, color=PUB_COLORS["muted"], lw=0.75)
+    ax.plot(
+        beam_s["t"], beam_s["roll_deg"], color=PUB_COLORS["crimson"], lw=1.95,
+        label=rf"横浪 $90^\circ$ 横摇 $\varphi$ (峰 {beam_m['max_roll_deg']:.1f}°)",
+    )
+    ax.plot(
+        head_s["t"], head_s["pitch_deg"], color=PUB_COLORS["navy"], lw=1.90,
+        label=rf"顶浪 $180^\circ$ 纵摇 $\theta$ (峰 {head_m['max_pitch_deg']:.1f}°)",
+    )
+    ax.plot(
+        head_s["t"], head_s["roll_deg"], color=PUB_COLORS["muted"], lw=1.35, ls="--",
+        label=rf"顶浪 $180^\circ$ 横摇 $\varphi$ (峰 {head_m['max_roll_deg']:.2f}°)",
+    )
+    ax.set_xlabel("时间 $t$ (s)")
+    ax.set_ylabel("摇荡倾角 (°)")
+    ax.set_xlim(0.0, 12.0)
+    ax.set_ylim(-6.5, 9.5)
+    ax.legend(loc="upper right", frameon=True)
+    set_panel_title(ax, "(b)", r"顶浪与横浪 6-DOF 摇荡方向性响应 ($H_s=0.28\ \mathrm{m},\ T_p=2.8\ \mathrm{s}$)")
 
-    # ---- 子图 (c): 满载湿垃圾类自由液面效应（FSE + 晃荡 + 偏载）对比 ----
+    # ---- (c) 满载湿垃圾类自由液面效应（FSE + 晃荡 + 偏载）对比 ----
     ax = axes[1, 0]
+    style_ax(ax, twin_right=True)
     rigid_s, rigid_m = _run_open_loop_wave(
         "rough",
         duration_s=12.0,
@@ -211,79 +231,73 @@ def generate_sea_trials_figure(save_paths: list[Path]) -> dict[str, dict[str, fl
         wave_overrides={"hs_m": 0.38, "tp_s": 2.8, "wave_dir_deg": 90.0, "dir_spreading_deg": 0.0, "current_speed_mps": 0.0},
         physics_overrides={"payload_mass": 25.0, "fse_factor": 0.85, "slosh_mass_ratio": 0.60, "cg_y": 0.025},
     )
-    l1 = ax.plot(rigid_s["t"], rigid_s["roll_deg"], color="#64748B", lw=1.7, ls="--",
-                 label=f"满载固死载荷 (GM_T={rigid_m['gm_t_eff']:.2f}m, 峰{rigid_m['max_roll_deg']:.1f}°)")
-    l2 = ax.plot(wet_s["t"], wet_s["roll_deg"], color="#EA580C", lw=2.0,
-                 label=f"满载湿垃圾+偏载 (ΔGM_T=-{wet_m['fse_ratio_pct']:.1f}%, 峰{wet_m['max_roll_deg']:.1f}°)")
+    ax.axhline(0.0, color=PUB_COLORS["muted"], lw=0.75)
+    l1 = ax.plot(
+        rigid_s["t"], rigid_s["roll_deg"], color=PUB_COLORS["slate"], lw=1.55, ls="--",
+        label=rf"固死载荷 ($GM_T={rigid_m['gm_t_eff']:.2f}\ \mathrm{{m}}$, 峰 {rigid_m['max_roll_deg']:.1f}°)",
+    )
+    l2 = ax.plot(
+        wet_s["t"], wet_s["roll_deg"], color=PUB_COLORS["ochre"], lw=2.0,
+        label=rf"湿垃圾 FSE+偏载 ($\Delta GM_T=-{wet_m['fse_ratio_pct']:.1f}\%$, 峰 {wet_m['max_roll_deg']:.1f}°)",
+    )
+    ax.set_xlabel("时间 $t$ (s)")
+    ax.set_ylabel(r"横摇角 $\varphi$ (°)")
+    ax.set_xlim(0.0, 12.0)
+    ax.set_ylim(-9.5, 11.8)
+
     ax2 = ax.twinx()
-    l3 = ax2.plot(wet_s["t"], wet_s["slosh_y"] * 100.0, color="#0D9488", lw=1.5, alpha=0.85,
-                  label="湿垃圾横向晃荡位移 η_sy (cm)")
-    ax2.set_ylabel("舱内湿垃圾晃荡位移 (cm)", fontsize=9.2, color="#0D9488")
-    ax2.tick_params(axis="y", labelcolor="#0D9488")
-    ax2.set_ylim(-22.0, 22.0)
+    style_twin_ax(ax2, PUB_COLORS["teal"])
+    l3 = ax2.plot(
+        wet_s["t"], wet_s["slosh_y"] * 100.0, color=PUB_COLORS["teal"], lw=1.55, alpha=0.88,
+        label=r"横向晃荡位移 $\eta_{s,y}$ (cm)",
+    )
+    ax2.set_ylabel(r"湿垃圾横向晃荡位移 $\eta_{s,y}$ (cm)")
+    ax2.set_ylim(-11.5, 14.5)
 
     lines = l1 + l2 + l3
-    labels = [ln.get_label() for ln in lines]
-    ax.legend(lines, labels, loc="upper right", fontsize=8.3, framealpha=0.92)
-    ax.set_title(
-        f"(c) 满载 80kg 湿垃圾类自由液面晃荡对比 (吃水下沉 Δz={wet_m['eq_z_m']*100:+.1f}cm)",
-        fontsize=11,
-        fontweight="bold",
-        pad=8,
-    )
-    ax.set_xlabel("时间 t (s)", fontsize=9.5)
-    ax.set_ylabel("横摇角 φ (deg)", fontsize=9.5)
-    ax.set_ylim(-18.0, 18.0)
-    ax.grid(True, linestyle=":", alpha=0.6)
+    ax.legend(lines, [ln.get_label() for ln in lines], loc="upper right", frameon=True)
+    set_panel_title(ax, "(c)", rf"满载 80 kg 湿垃圾自由液面晃荡耦合 ($\Delta z={wet_m['eq_z_m']*100:+.1f}\ \mathrm{{cm}}$)")
 
-    # ---- 子图 (d): 四级海况 12 秒无推力漂移轨迹对比 ----
+    # ---- (d) 分级海况 12 s 无推力波流耦合漂移轨迹对比 ----
     ax = axes[1, 1]
+    style_ax(ax)
     sea_specs = [
-        ("calm", "0级静水 (Hs=0m)", "#64748B", {"wave_dir_deg": 70.0, "current_dir_deg": 70.0}),
-        ("mild", "1级微浪 (Hs=0.12m, Uc=0.10m/s)", "#10B981", {"hs_m": 0.12, "tp_s": 2.5, "wave_dir_deg": 70.0, "current_speed_mps": 0.10, "current_dir_deg": 70.0}),
-        ("moderate", "2级中浪 (Hs=0.25m, Uc=0.22m/s)", "#F59E0B", {"hs_m": 0.25, "tp_s": 3.0, "wave_dir_deg": 70.0, "current_speed_mps": 0.22, "current_dir_deg": 70.0}),
-        ("rough", "3级大浪 (Hs=0.40m, Uc=0.35m/s)", "#DC2626", {"hs_m": 0.40, "tp_s": 3.5, "wave_dir_deg": 70.0, "current_speed_mps": 0.35, "current_dir_deg": 70.0}),
+        ("calm", r"0 级静水 ($H_s=0$)", PUB_COLORS["slate"], {"wave_dir_deg": 70.0, "current_dir_deg": 70.0}),
+        ("mild", r"1 级微浪 ($H_s=0.12\ \mathrm{m},\ U_c=0.10\ \mathrm{m/s}$)", PUB_COLORS["teal"], {"hs_m": 0.12, "tp_s": 2.5, "wave_dir_deg": 70.0, "current_speed_mps": 0.10, "current_dir_deg": 70.0}),
+        ("moderate", r"2 级中浪 ($H_s=0.25\ \mathrm{m},\ U_c=0.22\ \mathrm{m/s}$)", PUB_COLORS["ochre"], {"hs_m": 0.25, "tp_s": 3.0, "wave_dir_deg": 70.0, "current_speed_mps": 0.22, "current_dir_deg": 70.0}),
+        ("rough", r"3 级大浪 ($H_s=0.40\ \mathrm{m},\ U_c=0.35\ \mathrm{m/s}$)", PUB_COLORS["crimson"], {"hs_m": 0.40, "tp_s": 3.5, "wave_dir_deg": 70.0, "current_speed_mps": 0.35, "current_dir_deg": 70.0}),
     ]
     drift_summary: dict[str, dict[str, float]] = {}
     for sea_name, label, color, ov in sea_specs:
         s_d, m_d = _run_open_loop_wave(sea_name, duration_s=12.0, seed=55, wave_overrides=ov)
         drift_summary[sea_name] = m_d
         ax.plot(
-            s_d["x"],
-            s_d["y"],
-            color=color,
-            lw=2.2,
-            label=f"{label} → 漂移 {m_d['drift_m']:.2f}m | 倾角峰 {max(m_d['max_roll_deg'], m_d['max_pitch_deg']):.1f}°",
+            s_d["x"], s_d["y"], color=color, lw=2.0,
+            label=f"{label}: 漂移 {m_d['drift_m']:.2f} m",
         )
-        ax.scatter(s_d["x"][-1], s_d["y"][-1], color=color, s=45, zorder=5)
+        ax.scatter(
+            s_d["x"][-1], s_d["y"][-1], color="#FFFFFF", edgecolor=color, s=42, lw=1.6, zorder=6
+        )
 
-    ax.scatter(-6.0, 0.0, color="#0F172A", s=70, marker="s", zorder=6, label="初始位置 (-6.0, 0.0)")
+    ax.scatter(-6.0, 0.0, color=PUB_COLORS["navy"], s=52, marker="s", zorder=7, label=r"初始位置 $(-6.0,\ 0.0)$")
     ax.annotate(
         "",
-        xy=(-5.7, 2.3),
-        xytext=(-6.3, 0.4),
-        arrowprops={"arrowstyle": "->,head_width=0.3,head_length=0.4", "color": "#334155", "lw": 1.6, "ls": "--"},
+        xy=(-5.65, 2.45),
+        xytext=(-6.25, 0.70),
+        arrowprops=dict(arrowstyle="-|>,head_width=0.20,head_length=0.36", color=PUB_COLORS["slate"], lw=1.35, ls="--"),
     )
-    ax.text(-6.65, 2.55, "70° 斜浪+海流方向", fontsize=8.5, color="#334155",
-            bbox={"boxstyle": "round,pad=0.2", "facecolor": "white", "alpha": 0.85, "edgecolor": "#CBD5E1"})
-    ax.set_title("(d) 四级海况 12 秒无推力波流耦合漂移轨迹对比", fontsize=11, fontweight="bold", pad=8)
-    ax.set_xlabel("世界 X (m)", fontsize=9.5)
-    ax.set_ylabel("世界 Y (m)", fontsize=9.5)
-    ax.grid(True, linestyle=":", alpha=0.6)
-    ax.legend(loc="lower right", fontsize=8.1, framealpha=0.94)
-    ax.set_xlim(-6.8, -1.6)
-    ax.set_ylim(-0.6, 6.9)
+    ax.text(-6.45, 2.65, r"$70^\circ$ 波流方向", fontsize=8.4, color="#374151")
+    ax.set_xlabel(r"世界坐标 $X$ (m)")
+    ax.set_ylabel(r"世界坐标 $Y$ (m)")
+    ax.set_xlim(-6.7, -1.6)
+    ax.set_ylim(-0.5, 6.7)
+    ax.legend(loc="lower right", frameon=True, fontsize=8.0)
+    set_panel_title(ax, "(d)", "分级海况 12 s 无推力波流耦合漂移轨迹")
 
-    fig.suptitle(
-        "6-DOF 无人清洁船物理内核升级与 JONSWAP 随机波浪海试验证（2.0m 双体船尺度）",
-        fontsize=14,
-        fontweight="bold",
-        y=0.985,
-    )
-    fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.96])
+    fig.subplots_adjust(left=0.055, right=0.955, top=0.945, bottom=0.075, wspace=0.24, hspace=0.31)
     for p in save_paths:
         p.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(p, dpi=100)
+        fig.savefig(p, dpi=150)
     plt.close(fig)
 
     return {
@@ -296,41 +310,22 @@ def generate_sea_trials_figure(save_paths: list[Path]) -> dict[str, dict[str, fl
     }
 
 
-def _draw_berth_topdown(ax: plt.Axes) -> None:
-    """在平面图上绘制 U 型混凝土码头、橡胶护舷与目标停泊区。"""
-    # 混凝土码头主体
-    ax.add_patch(patches.Rectangle((1.60, -2.45), 0.90, 4.90, facecolor="#94A3B8", edgecolor="#475569", lw=1.2))
-    ax.add_patch(patches.Rectangle((-1.60, 1.25), 3.20, 1.20, facecolor="#94A3B8", edgecolor="#475569", lw=1.2))
-    ax.add_patch(patches.Rectangle((-1.60, -2.45), 3.20, 1.20, facecolor="#94A3B8", edgecolor="#475569", lw=1.2))
-    # 橙黄色橡胶护舷
-    ax.add_patch(patches.Rectangle((1.40, -1.10), 0.20, 2.20, facecolor="#F59E0B", edgecolor="#B45309", lw=1.0))
-    ax.add_patch(patches.Rectangle((-1.45, 1.06), 2.85, 0.19, facecolor="#F59E0B", edgecolor="#B45309", lw=1.0))
-    ax.add_patch(patches.Rectangle((-1.45, -1.25), 2.85, 0.19, facecolor="#F59E0B", edgecolor="#B45309", lw=1.0))
-    for sy in (1.26, -1.26):
-        ax.add_patch(patches.Circle((-1.58, sy), 0.15, facecolor="#F59E0B", edgecolor="#B45309", lw=1.0))
-    # 绿色目标引导区与精准容差圆
-    ax.add_patch(
-        patches.Rectangle((-1.20, -0.80), 2.40, 1.60, facecolor="#22C55E", alpha=0.14, edgecolor="#16A34A", ls="--", lw=1.2)
-    )
-    ax.add_patch(patches.Circle((0.0, 0.0), 0.30, facecolor="#22C55E", alpha=0.25, edgecolor="#15803D", lw=1.4))
-
-
 def run_calm_ppo_stress_test(
     actor_path: Path,
     save_paths: list[Path],
     num_episodes: int = 30,
     cached_stats: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, dict[str, float]]:
-    """加载静水基线 Actor，在四级海况下跑批量压测并绘制 16:9 对比诊断图。"""
+    """加载静水基线 Actor，在四级海况下跑批量压测并绘制顶刊 16:9 诊断图。"""
+    apply_pub_style()
     actor, _ = load_standalone_actor(actor_path, device="cpu")
     use_legacy_19d = actor.obs_dim == 19
 
-    # 1. 四组批量定量评测（各 30 固定种子回合）
     conditions = [
-        ("calm", "静水基线\n(0级无浪)", False, "#16A34A"),
-        ("mild", "1级微浪\n+湿垃圾DR", True, "#0EA5E9"),
-        ("moderate", "2级中浪\n+湿垃圾DR", True, "#F59E0B"),
-        ("rough", "3级大浪\n+湿垃圾DR", True, "#DC2626"),
+        ("calm", "静水基准\n(0 级)", False, PUB_COLORS["teal"]),
+        ("mild", "1 级微浪\n+ 湿垃圾 DR", True, PUB_COLORS["steel"]),
+        ("moderate", "2 级中浪\n+ 湿垃圾 DR", True, PUB_COLORS["ochre"]),
+        ("rough", "3 级大浪\n+ 湿垃圾 DR", True, PUB_COLORS["crimson"]),
     ]
     stats: dict[str, dict[str, float]] = {}
 
@@ -345,19 +340,14 @@ def run_calm_ppo_stress_test(
                 sensor_noise=False,
                 include_ideal_thrust_obs=use_legacy_19d,
             )
-            succ = 0
-            crash = 0
-            timeout = 0
-            oob = 0
-            capsize = 0
+            succ = crash = timeout = oob = capsize = 0
             final_dists: list[float] = []
             peak_forces: list[float] = []
             peak_tilts: list[float] = []
             try:
                 for ep in range(num_episodes):
                     obs, info = env.reset(seed=2000 + ep)
-                    terminated = False
-                    truncated = False
+                    terminated = truncated = False
                     while not (terminated or truncated):
                         act = actor.act_deterministic(obs, device="cpu")
                         obs, _, terminated, truncated, info = env.step(act)
@@ -388,12 +378,12 @@ def run_calm_ppo_stress_test(
                 "mean_peak_tilt_deg": float(np.mean(peak_tilts)),
             }
 
-    # 2. 同起点 (-6.0, -1.6, +20 deg) 下的典型靠泊轨迹对比（固定 75° 横斜浪流）
+    # 2. 同起点 (-6.0, -1.6, +20°) 下的典型靠泊轨迹对比（固定 80° 横斜浪流）
     demo_trajs: dict[str, dict[str, object]] = {}
     fixed_opts_base = {
         "init_pos": (-6.0, -1.6),
         "init_yaw": float(np.deg2rad(20.0)),
-        "init_vel_body": np.array([0.15, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        "init_vel_body": np.array([0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64),
     }
     demo_wave_overrides = {
         "calm": None,
@@ -418,8 +408,7 @@ def run_calm_ppo_stress_test(
             obs, info = env.reset(seed=777, options=opts)
             xs = [float(env._last_state.pos_world[0])]
             ys = [float(env._last_state.pos_world[1])]
-            terminated = False
-            truncated = False
+            terminated = truncated = False
             while not (terminated or truncated):
                 act = actor.act_deterministic(obs, device="cpu")
                 obs, _, terminated, truncated, info = env.step(act)
@@ -435,167 +424,157 @@ def run_calm_ppo_stress_test(
         finally:
             env.close()
 
-    # 3. 绘制 16:9 高清对比图
-    fig = plt.figure(figsize=(16, 9), dpi=100)
-    fig.patch.set_facecolor("#F8FAFC")
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.28, 1.0], height_ratios=[1.0, 1.0], wspace=0.22, hspace=0.34)
+    # 3. 绘制顶刊规范 16:9 (2400×1350, 150 DPI, 纯白底)
+    fig = plt.figure(figsize=(16.0, 9.0), dpi=150, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.16, 1.0], height_ratios=[1.0, 1.0], wspace=0.25, hspace=0.35)
 
-    # 左侧大图：同起点跨海况靠泊轨迹对比
+    # (a) 左侧大图：工程海图风格跨海况轨迹对比
     ax_traj = fig.add_subplot(gs[:, 0])
-    _draw_berth_topdown(ax_traj)
+    draw_harbor_plan(ax_traj)
+    draw_catamaran_hull(
+        ax_traj, -6.0, -1.6, float(np.deg2rad(20.0)), color=PUB_COLORS["slate"], alpha=0.26, lw=0.9
+    )
     event_cn = {
-        "success": "成功停稳",
-        "dock_crash": "撞混凝土墙",
-        "fender_crash": "猛撞护舷",
-        "timeout": "漂偏超时",
-        "out_of_bounds": "漂出边界",
-        "capsize": "倾覆失稳",
+        "success": "停稳",
+        "dock_crash": "撞墙",
+        "fender_crash": "撞护舷",
+        "timeout": "超时",
+        "out_of_bounds": "越界",
+        "capsize": "倾覆",
     }
-    for sea_name, label, _, color in conditions:
+    lstyles = ["-", "--", "-.", ":"]
+    for idx, (sea_name, label, _, color) in enumerate(conditions):
         tr = demo_trajs[sea_name]
         ev_str = event_cn.get(str(tr["event"]), str(tr["event"]))
-        clean_lbl = label.replace("\n", " ")
+        short_name = label.split("\n")[0]
         ax_traj.plot(
-            tr["x"],
-            tr["y"],
-            color=color,
-            lw=2.5,
-            label=f"{clean_lbl}: {ev_str} (终距 {tr['dist_m']:.2f}m, 峰撞 {tr['max_force_n']:.0f}N)",
+            tr["x"], tr["y"], color=color, ls=lstyles[idx], lw=2.15, zorder=5,
+            label=f"{short_name} ({ev_str}, $d={tr['dist_m']:.2f}$ m, $F_{{\\max}}={tr['max_force_n']:.0f}$ N)",
         )
-        ax_traj.scatter(tr["x"][-1], tr["y"][-1], color=color, s=60, zorder=6, edgecolors="white", lw=0.9)
+        ax_traj.scatter(
+            tr["x"][-1], tr["y"][-1], facecolor="#FFFFFF", edgecolor=color, s=46, lw=1.6, zorder=7
+        )
 
-    ax_traj.scatter(-6.0, -1.6, color="#0F172A", s=85, marker="s", zorder=7, label="共同起点 (-6.0, -1.6, +20°)")
-    # 标出 80° 横斜浪流方向
-    ax_traj.annotate(
-        "",
-        xy=(-4.4, 2.9),
-        xytext=(-4.8, 0.8),
-        arrowprops={"arrowstyle": "->,head_width=0.38,head_length=0.55", "color": "#0284C7", "lw": 2.4},
+    add_wave_vector_inset(
+        ax_traj, -5.85, 1.65, 80.0, r"$80^\circ$ 横斜波浪与海流", length=1.45, color=PUB_COLORS["steel"]
     )
-    ax_traj.text(-5.9, 3.15, "80° 横斜波浪 + 海流\n(静水策略缺乏顶浪压流能力)", fontsize=9.2, fontweight="bold",
-                 color="#0369A1", bbox={"boxstyle": "round,pad=0.3", "facecolor": "#E0F2FE", "edgecolor": "#38BDF8"})
-    ax_traj.set_title("(a) 静水基线 PPO 在不同海况下的同起点靠泊轨迹对比", fontsize=11.5, fontweight="bold", pad=10)
-    ax_traj.set_xlabel("世界 X (m)", fontsize=10)
-    ax_traj.set_ylabel("世界 Y (m)", fontsize=10)
-    ax_traj.set_xlim(-7.2, 2.8)
-    ax_traj.set_ylim(-3.8, 4.3)
+    style_ax(ax_traj, box=True)
+    ax_traj.set_xlabel(r"世界坐标 $X$ (m)")
+    ax_traj.set_ylabel(r"世界坐标 $Y$ (m)")
+    ax_traj.set_xlim(-7.3, 2.75)
+    ax_traj.set_ylim(-4.75, 4.75)
     ax_traj.set_aspect("equal", adjustable="box")
-    ax_traj.grid(True, linestyle=":", alpha=0.6)
-    ax_traj.legend(loc="lower left", fontsize=8.5, framealpha=0.94)
+    ax_traj.legend(loc="lower left", frameon=True, fontsize=8.2)
+    set_panel_title(ax_traj, "(a)", "静水基线 PPO 跨海况同起点靠泊轨迹漂偏")
 
-    # 右上：四海况 30 回合成功率 / 失败率分组柱状图
+    # (b) 右上：四海况批量统计柱状图（含 Wilson 95% 置信区间）
     ax_bar = fig.add_subplot(gs[0, 1])
+    style_ax(ax_bar, grid_axis="y", minor_x=False)
     x_idx = np.arange(len(conditions))
-    w = 0.26
-    sr_vals = [stats[s]["success_rate"] * 100.0 for s, _, _, _ in conditions]
-    cr_vals = [stats[s]["crash_rate"] * 100.0 for s, _, _, _ in conditions]
-    to_vals = [stats[s]["timeout_rate"] * 100.0 for s, _, _, _ in conditions]
+    w = 0.25
+    n_ep = int(stats[conditions[0][0]].get("episodes", num_episodes))
 
-    b1 = ax_bar.bar(x_idx - w, sr_vals, width=w, color="#16A34A", label="靠泊成功率 (%)")
-    b2 = ax_bar.bar(x_idx, cr_vals, width=w, color="#DC2626", label="碰撞/失控率 (%)")
-    b3 = ax_bar.bar(x_idx + w, to_vals, width=w, color="#F59E0B", label="漂偏超时率 (%)")
-    for bars in (b1, b2, b3):
-        for rect in bars:
+    def _rates_and_ci(field: str) -> tuple[list[float], np.ndarray]:
+        vals, lo_e, hi_e = [], [], []
+        for s, _, _, _ in conditions:
+            p = float(stats[s][field])
+            k = int(round(p * n_ep))
+            _, el, eh = wilson_ci(k, n_ep)
+            vals.append(p * 100.0)
+            lo_e.append(el * 100.0)
+            hi_e.append(eh * 100.0)
+        return vals, np.array([lo_e, hi_e])
+
+    sr_v, sr_ci = _rates_and_ci("success_rate")
+    cr_v, cr_ci = _rates_and_ci("crash_rate")
+    to_v, to_ci = _rates_and_ci("timeout_rate")
+
+    err_kw = dict(ecolor="#374151", elinewidth=0.95, capsize=2.6, capthick=0.85)
+    b1 = ax_bar.bar(x_idx - w, sr_v, width=w * 0.92, yerr=sr_ci, error_kw=err_kw, color=PUB_COLORS["teal"], edgecolor="#1F2937", lw=0.5, label="靠泊成功率")
+    b2 = ax_bar.bar(x_idx, cr_v, width=w * 0.92, yerr=cr_ci, error_kw=err_kw, color=PUB_COLORS["crimson"], edgecolor="#1F2937", lw=0.5, label="碰撞 / 失控率")
+    b3 = ax_bar.bar(x_idx + w, to_v, width=w * 0.92, yerr=to_ci, error_kw=err_kw, color=PUB_COLORS["ochre"], edgecolor="#1F2937", lw=0.5, label="漂偏超时率")
+
+    for bars, ci_arr in ((b1, sr_ci), (b2, cr_ci), (b3, to_ci)):
+        for idx_b, rect in enumerate(bars):
             h = rect.get_height()
             if h >= 1.0:
-                ax_bar.text(rect.get_x() + rect.get_width() / 2.0, h + 1.8, f"{h:.0f}%",
-                            ha="center", va="bottom", fontsize=8.2, fontweight="bold")
-    ax_bar.set_xticks(x_idx)
-    ax_bar.set_xticklabels([lbl for _, lbl, _, _ in conditions], fontsize=9)
-    ax_bar.set_ylim(0, 112)
-    ax_bar.set_ylabel("比例 (%)", fontsize=9.5)
-    ax_bar.set_title(f"(b) 静水基线 PPO 跨海况抗浪压力测试（每海况 N={num_episodes} 回合）", fontsize=11, fontweight="bold", pad=8)
-    ax_bar.grid(True, axis="y", linestyle=":", alpha=0.6)
-    ax_bar.legend(loc="upper right", fontsize=8.5, ncol=3, framealpha=0.92)
+                ax_bar.text(
+                    rect.get_x() + rect.get_width() / 2.0,
+                    h + ci_arr[1, idx_b] + 2.2,
+                    f"{h:.0f}%",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.8,
+                    color="#1F2937",
+                )
 
-    # 右下：终端位置误差与平均峰值撞击力变化（上下错开标注，避免双轴标签重叠）
+    ax_bar.set_xticks(x_idx)
+    ax_bar.set_xticklabels([lbl for _, lbl, _, _ in conditions], fontsize=8.8)
+    ax_bar.set_ylim(0, 118)
+    ax_bar.set_ylabel("回合比例 (%)")
+    ax_bar.legend(loc="upper center", ncol=3, frameon=False, fontsize=8.4)
+    set_panel_title(ax_bar, "(b)", rf"静水基线跨海况统计退化 ($N={n_ep}$ / 海况, Wilson 95% CI)")
+
+    # (c) 右下：终端位置误差与峰值接触力退化
     ax_err = fig.add_subplot(gs[1, 1])
+    style_ax(ax_err, twin_right=True, minor_x=False)
     dist_vals = [stats[s]["mean_final_dist_m"] for s, _, _, _ in conditions]
     force_vals = [stats[s]["mean_peak_force_n"] for s, _, _, _ in conditions]
     tilt_vals = [stats[s]["mean_peak_tilt_deg"] for s, _, _, _ in conditions]
 
-    ln1 = ax_err.plot(x_idx, dist_vals, marker="o", ms=7, lw=2.3, color="#2563EB", label="平均终端距离误差 (m)")
-    ax_err.set_ylabel("平均终端距离误差 (m)", fontsize=9.5, color="#2563EB")
-    ax_err.tick_params(axis="y", labelcolor="#2563EB")
+    ln1 = ax_err.plot(
+        x_idx, dist_vals, marker="o", ms=5.8, mfc="#FFFFFF", mew=1.7, lw=2.0,
+        color=PUB_COLORS["navy"], label="平均终端距离误差 $d$ (m)",
+    )
+    ax_err.set_ylabel("平均终端距离误差 $d$ (m)", color=PUB_COLORS["navy"])
+    ax_err.tick_params(axis="y", colors=PUB_COLORS["navy"])
     ax_err.set_ylim(0.0, max(dist_vals) * 1.48 + 0.35)
 
     ax_err2 = ax_err.twinx()
-    ln2 = ax_err2.plot(x_idx, force_vals, marker="s", ms=6.5, lw=2.1, ls="--", color="#DC2626", label="平均峰值接触力 (N)")
-    ax_err2.set_ylabel("平均峰值接触力 (N)", fontsize=9.5, color="#DC2626")
-    ax_err2.tick_params(axis="y", labelcolor="#DC2626")
+    style_twin_ax(ax_err2, PUB_COLORS["crimson"])
+    ln2 = ax_err2.plot(
+        x_idx, force_vals, marker="s", ms=5.5, mfc="#FFFFFF", mew=1.6, lw=1.9, ls="--",
+        color=PUB_COLORS["crimson"], label=r"平均峰值接触力 $F_{\max}$ (N)",
+    )
+    ax_err2.set_ylabel(r"平均峰值接触力 $F_{\max}$ (N)")
     ax_err2.set_ylim(0.0, max(max(force_vals) * 1.38, 120.0))
 
-    # 针对每个点动态检查双轴归一化高度，高者标上方、低者标下方，彻底杜绝重叠
     y1_hi = ax_err.get_ylim()[1]
     y2_hi = ax_err2.get_ylim()[1]
     for i, (d_v, f_v, t_v) in enumerate(zip(dist_vals, force_vals, tilt_vals)):
-        d_norm = d_v / y1_hi
-        f_norm = f_v / y2_hi
-        if d_norm >= f_norm:
-            ax_err.annotate(
-                f"{d_v:.2f}m (倾{t_v:.1f}°)",
-                xy=(i, d_v),
-                xytext=(0, 10),
-                textcoords="offset points",
-                ha="center",
-                va="bottom",
-                fontsize=8.2,
-                fontweight="bold",
-                color="#1E40AF",
-            )
-            ax_err2.annotate(
-                f"{f_v:.0f}N",
-                xy=(i, f_v),
-                xytext=(0, -14),
-                textcoords="offset points",
-                ha="center",
-                va="top",
-                fontsize=8.2,
-                fontweight="bold",
-                color="#991B1B",
-            )
-        else:
-            ax_err.annotate(
-                f"{d_v:.2f}m (倾{t_v:.1f}°)",
-                xy=(i, d_v),
-                xytext=(0, -14),
-                textcoords="offset points",
-                ha="center",
-                va="top",
-                fontsize=8.2,
-                fontweight="bold",
-                color="#1E40AF",
-            )
-            ax_err2.annotate(
-                f"{f_v:.0f}N",
-                xy=(i, f_v),
-                xytext=(0, 10),
-                textcoords="offset points",
-                ha="center",
-                va="bottom",
-                fontsize=8.2,
-                fontweight="bold",
-                color="#991B1B",
-            )
+        d_high = (d_v / y1_hi) >= (f_v / y2_hi)
+        ax_err.annotate(
+            f"{d_v:.2f} m ({t_v:.1f}°)",
+            xy=(i, d_v),
+            xytext=(0, 9 if d_high else -13),
+            textcoords="offset points",
+            ha="center",
+            va="bottom" if d_high else "top",
+            fontsize=8.0,
+            color=PUB_COLORS["navy"],
+        )
+        ax_err2.annotate(
+            f"{f_v:.0f} N",
+            xy=(i, f_v),
+            xytext=(0, -13 if d_high else 9),
+            textcoords="offset points",
+            ha="center",
+            va="top" if d_high else "bottom",
+            fontsize=8.0,
+            color=PUB_COLORS["crimson"],
+        )
 
     ax_err.set_xticks(x_idx)
-    ax_err.set_xticklabels([lbl for _, lbl, _, _ in conditions], fontsize=9)
+    ax_err.set_xticklabels([lbl for _, lbl, _, _ in conditions], fontsize=8.8)
     ax_err.set_xlim(-0.45, len(conditions) - 0.55)
-    ax_err.set_title("(c) 海况升级后的终端误差、最大倾角与撞击风险退化", fontsize=11, fontweight="bold", pad=8)
-    ax_err.grid(True, linestyle=":", alpha=0.6)
     lines = ln1 + ln2
-    ax_err.legend(lines, [ln.get_label() for ln in lines], loc="upper left", fontsize=8.5, framealpha=0.92)
+    ax_err.legend(lines, [ln.get_label() for ln in lines], loc="upper left", frameon=True, fontsize=8.3)
+    set_panel_title(ax_err, "(c)", "终端靠泊精度、最大摇荡倾角与峰值接触力退化")
 
-    fig.suptitle(
-        "静水 PPO 基线在 6-DOF 波浪 + 湿垃圾随机化下的抗浪压力测试（证明非对称特权学习的必要性）",
-        fontsize=13.5,
-        fontweight="bold",
-        y=0.985,
-    )
-    fig.subplots_adjust(left=0.055, right=0.935, top=0.91, bottom=0.085)
+    fig.subplots_adjust(left=0.055, right=0.935, top=0.940, bottom=0.085)
     for p in save_paths:
         p.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(p, dpi=100)
+        fig.savefig(p, dpi=150)
     plt.close(fig)
     return stats
 

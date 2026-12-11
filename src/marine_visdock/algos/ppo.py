@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 import time
@@ -202,6 +202,7 @@ class PPOConfig:
     log_interval_updates: int = 5
     save_dir: str = "runs/calm_ppo_baseline"
     resume_from: str = ""
+    extra_meta: dict[str, Any] = field(default_factory=dict)
 
 
 def resolve_device(device_spec: str) -> torch.device:
@@ -496,6 +497,13 @@ def train_ppo(
                     break
 
             # ---------- 4. 课程学习晋级检查与日志记录 ----------
+            y_pred_np = b_values.detach().cpu().numpy()
+            y_true_np = b_returns.detach().cpu().numpy()
+            var_y = float(np.var(y_true_np))
+            explained_var = (
+                0.0 if var_y < 1e-8 else float(1.0 - np.var(y_true_np - y_pred_np) / var_y)
+            )
+
             mean_ret = float(np.mean(recent_returns)) if recent_returns else 0.0
             succ_rate = float(np.mean(recent_success)) if recent_success else 0.0
             crash_rate = float(np.mean(recent_crash)) if recent_crash else 0.0
@@ -514,6 +522,7 @@ def train_ppo(
             writer.add_scalar("charts/sps", sps, global_step)
             writer.add_scalar("losses/policy_loss", last_pg_loss, global_step)
             writer.add_scalar("losses/value_loss", last_v_loss, global_step)
+            writer.add_scalar("losses/explained_variance", explained_var, global_step)
             writer.add_scalar("losses/entropy", last_ent, global_step)
             writer.add_scalar("losses/approx_kl", last_approx_kl, global_step)
 
@@ -531,6 +540,7 @@ def train_ppo(
                 "max_fender_force_n": mean_fender,
                 "pg_loss": last_pg_loss,
                 "v_loss": last_v_loss,
+                "explained_var": explained_var,
                 "entropy": last_ent,
                 "approx_kl": last_approx_kl,
                 "sps": sps,
@@ -539,18 +549,22 @@ def train_ppo(
 
             # 优先保存最高课程阶段中的最佳模型（按成功率与回报综合排序）
             score = succ_rate * 1000.0 + mean_ret
-            if len(recent_returns) >= 10 and (
+            min_best_eps = min(20, max(10, cfg.promote_window_episodes // 2))
+            if len(recent_returns) >= min_best_eps and (
                 stage_idx > best_stage_idx or (stage_idx == best_stage_idx and score > best_score)
             ):
                 best_stage_idx = stage_idx
                 best_score = score
                 meta = {
+                    **cfg.extra_meta,
                     "exp_name": cfg.exp_name,
                     "stage": current_stage,
                     "global_step": global_step,
                     "success_rate": succ_rate,
                     "mean_return": mean_ret,
+                    "explained_var": explained_var,
                     "use_privileged_critic": cfg.use_privileged_critic,
+                    "privileged_dim": priv_dim,
                 }
                 torch.save(agent.actor_checkpoint_payload(meta), save_root / "best_actor.pt")
                 torch.save(
@@ -568,10 +582,10 @@ def train_ppo(
             if verbose and (update == 1 or update % cfg.log_interval_updates == 0 or update == num_updates):
                 cur_std = float(torch.exp(torch.clamp(agent.actor_logstd, -2.5, 0.5)).mean().item())
                 print(
-                    f"[Upd {update:3d}/{num_updates} | step {global_step:7d} | {current_stage:9s}] "
+                    f"[Upd {update:3d}/{num_updates} | step {global_step:7d} | {current_stage:13s}] "
                     f"ret={mean_ret:6.2f} | succ={succ_rate*100:5.1f}% | crash={crash_rate*100:4.1f}% | "
                     f"dist={mean_dist:4.2f}m | yaw={mean_yaw:4.1f}deg | vloss={last_v_loss:5.2f} | "
-                    f"std={cur_std:.2f} | kl={last_approx_kl:.4f} | sps={sps}",
+                    f"ev={explained_var:5.2f} | std={cur_std:.2f} | kl={last_approx_kl:.4f} | sps={sps}",
                     flush=True,
                 )
 
@@ -599,12 +613,14 @@ def train_ppo(
 
         # 保存最终权重与完整训练曲线历史
         final_meta = {
+            **cfg.extra_meta,
             "exp_name": cfg.exp_name,
             "stage": current_stage,
             "global_step": global_step,
             "success_rate": float(np.mean(recent_success)) if recent_success else 0.0,
             "mean_return": float(np.mean(recent_returns)) if recent_returns else 0.0,
             "use_privileged_critic": cfg.use_privileged_critic,
+            "privileged_dim": priv_dim,
         }
         torch.save(agent.actor_checkpoint_payload(final_meta), save_root / "last_actor.pt")
         torch.save(

@@ -1,4 +1,4 @@
-"""6-DOF 无人船靠泊策略批量评估、轨迹绘图、3D 关键帧连环画与 MP4 演示视频生成脚本。"""
+"""6-DOF 无人船靠泊策略批量评估、顶刊轨迹图、3D 论文连环画与 MP4 演示视频生成脚本。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from typing import Any
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import mujoco
 import numpy as np
@@ -19,23 +18,40 @@ from PIL import Image, ImageDraw, ImageFont
 
 from marine_visdock.algos import load_standalone_actor
 from marine_visdock.envs import USVBerthingEnv
+from marine_visdock.viz import (
+    PUB_COLORS,
+    apply_pub_style,
+    draw_catamaran_hull,
+    draw_harbor_plan,
+    set_panel_title,
+    style_ax,
+    style_twin_ax,
+)
 
-# 配置 Matplotlib 简体中文字体与负号显示
-plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
-plt.rcParams["axes.unicode_minus"] = False
-
-FONT_PATHS = [
+FONT_BOLD_PATHS = [
     Path("C:/Windows/Fonts/msyhbd.ttc"),
+    Path("C:/Windows/Fonts/simhei.ttf"),
+]
+FONT_REG_PATHS = [
     Path("C:/Windows/Fonts/msyh.ttc"),
     Path("C:/Windows/Fonts/simhei.ttf"),
 ]
 
 
-def load_pil_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for p in FONT_PATHS:
+def load_pil_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    paths = FONT_BOLD_PATHS if bold else FONT_REG_PATHS
+    for p in paths:
         if p.exists():
             return ImageFont.truetype(str(p), size=size)
     return ImageFont.load_default()
+
+
+def _ema(arr: np.ndarray, alpha: float = 0.25) -> np.ndarray:
+    out = np.empty_like(arr, dtype=np.float64)
+    out[0] = arr[0]
+    for i in range(1, len(arr)):
+        out[i] = alpha * arr[i] + (1.0 - alpha) * out[i - 1]
+    return out
 
 
 def rollout_episode(
@@ -147,75 +163,6 @@ def rollout_episode(
     }
 
 
-def draw_berth_geometry(ax: plt.Axes) -> None:
-    """在平面图上按真实米制坐标绘制 U 型混凝土码头、橡胶护舷与绿色泊位框。"""
-    # 混凝土三面码头（对齐 usv_berthing.xml）
-    ax.add_patch(
-        patches.Rectangle((1.60, -2.45), 0.90, 4.90, facecolor="#8d949e", edgecolor="#48505a", lw=1.2, zorder=2)
-    )
-    ax.add_patch(
-        patches.Rectangle((-1.60, 1.25), 3.20, 1.20, facecolor="#8d949e", edgecolor="#48505a", lw=1.2, zorder=2)
-    )
-    ax.add_patch(
-        patches.Rectangle((-1.60, -2.45), 3.20, 1.20, facecolor="#8d949e", edgecolor="#48505a", lw=1.2, zorder=2)
-    )
-    # 橙黄色橡胶护舷
-    ax.add_patch(
-        patches.FancyBboxPatch(
-            (1.40, -1.10), 0.24, 2.20, boxstyle="round,pad=0.02,rounding_size=0.10",
-            facecolor="#f08c18", edgecolor="#9c5400", lw=1.0, zorder=3
-        )
-    )
-    ax.add_patch(
-        patches.FancyBboxPatch(
-            (-1.45, 1.06), 2.83, 0.24, boxstyle="round,pad=0.02,rounding_size=0.10",
-            facecolor="#f08c18", edgecolor="#9c5400", lw=1.0, zorder=3
-        )
-    )
-    ax.add_patch(
-        patches.FancyBboxPatch(
-            (-1.45, -1.30), 2.83, 0.24, boxstyle="round,pad=0.02,rounding_size=0.10",
-            facecolor="#f08c18", edgecolor="#9c5400", lw=1.0, zorder=3
-        )
-    )
-    for sy in (1.26, -1.26):
-        ax.add_patch(patches.Circle((-1.58, sy), 0.15, facecolor="#f08c18", edgecolor="#9c5400", lw=1.0, zorder=3))
-    # 目标绿色泊位框 (2.4 m x 1.6 m) 与中心星标
-    ax.add_patch(
-        patches.Rectangle(
-            (-1.20, -0.80), 2.40, 1.60,
-            facecolor="#24c76a", alpha=0.22, edgecolor="#11994c", lw=1.6, ls="--", zorder=1
-        )
-    )
-    ax.scatter([0.0], [0.0], marker="*", s=180, color="#0c8c42", edgecolor="white", lw=0.8, zorder=6, label="目标泊位中心 (0,0)")
-
-
-def draw_catamaran_outline(
-    ax: plt.Axes, x: float, y: float, yaw: float, color: str, alpha: float = 0.75, lw: float = 1.2
-) -> None:
-    """在平面图上按真实 2.0m x 1.08m 尺寸绘制双体船俯视轮廓（含船头尖向指示）。"""
-    # 简化多边形表达双体轮廓 + 船头指向标
-    pts_local = np.array(
-        [
-            [-1.00, -0.54],
-            [0.65, -0.54],
-            [1.00, -0.40],
-            [1.00, -0.25],
-            [0.65, -0.25],
-            [0.65, 0.25],
-            [1.00, 0.25],
-            [1.00, 0.40],
-            [0.65, 0.54],
-            [-1.00, 0.54],
-        ]
-    )
-    c, s = np.cos(yaw), np.sin(yaw)
-    rot = np.array([[c, -s], [s, c]])
-    pts_w = (pts_local @ rot.T) + np.array([x, y])
-    poly = patches.Polygon(pts_w, closed=True, facecolor=color, edgecolor="#1b2631", alpha=alpha, lw=lw, zorder=5)
-    ax.add_patch(poly)
-
-
 def plot_training_and_trajectories(
     train_summary: dict[str, Any],
     showcase_runs: list[tuple[str, dict[str, Any]]],
@@ -223,145 +170,146 @@ def plot_training_and_trajectories(
     eval_stats: dict[str, Any],
     out_path: Path,
 ) -> None:
-    """生成 16:9 高清 1600x900 综合分析图：训练收敛曲线 + 推力/航速时历 + 6 工况平面轨迹。"""
-    fig = plt.figure(figsize=(16, 9), dpi=100, facecolor="#f8fafc")
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.05, 1.15], height_ratios=[1.0, 1.0], wspace=0.22, hspace=0.30)
+    """生成顶刊规范 16:9 (2400×1350, 150 DPI, 纯白底) 综合图：收敛曲线 + 控桨时历 + 平面轨迹。"""
+    apply_pub_style()
+    fig = plt.figure(figsize=(16.0, 9.0), dpi=150, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.02, 1.15], height_ratios=[1.0, 1.0], wspace=0.25, hspace=0.33)
 
-    # ---------- 左上：训练收敛曲线（回报 & 成功率 + 课程晋级竖线） ----------
+    # ---------- (a) 左上：静水 PPO 训练收敛与课程晋级 ----------
     ax_tr = fig.add_subplot(gs[0, 0])
+    style_ax(ax_tr, twin_right=True)
     hist = train_summary["history"]
-    steps_k = np.array([h["global_step"] / 1000.0 for h in hist])
-    rets = np.array([h["mean_return"] for h in hist])
-    srs = np.array([h["success_rate"] * 100.0 for h in hist])
+    steps_k = np.array([h["global_step"] / 1000.0 for h in hist], dtype=np.float64)
+    rets = np.array([h["mean_return"] for h in hist], dtype=np.float64)
+    srs = np.array([h["success_rate"] * 100.0 for h in hist], dtype=np.float64)
     stages = [h["stage"] for h in hist]
 
-    l1 = ax_tr.plot(steps_k, rets, color="#1f6feb", lw=2.2, label="近40局平均回报")
-    ax_tr.set_xlabel("训练总步数 (千步, k steps)", fontsize=10.5)
-    ax_tr.set_ylabel("回合平均回报", color="#1f6feb", fontsize=10.5)
-    ax_tr.tick_params(axis="y", labelcolor="#1f6feb")
-    ax_tr.grid(True, ls="--", alpha=0.35)
+    ax_tr.plot(steps_k, rets, color=PUB_COLORS["navy"], alpha=0.20, lw=0.9)
+    l1 = ax_tr.plot(steps_k, _ema(rets, 0.22), color=PUB_COLORS["navy"], lw=2.0, label="近 40 局平均回报")
+    ax_tr.set_xlabel(r"训练总步数 ($\times 10^3$ steps)")
+    ax_tr.set_ylabel("回合平均回报", color=PUB_COLORS["navy"])
+    ax_tr.tick_params(axis="y", colors=PUB_COLORS["navy"])
 
     ax_sr = ax_tr.twinx()
-    l2 = ax_sr.plot(steps_k, srs, color="#139a43", lw=2.2, label="近40局靠泊成功率 (%)")
-    ax_sr.set_ylabel("靠泊成功率 (%)", color="#139a43", fontsize=10.5)
-    ax_sr.tick_params(axis="y", labelcolor="#139a43")
-    ax_sr.set_ylim(-5, 108)
+    style_twin_ax(ax_sr, PUB_COLORS["teal"])
+    ax_sr.plot(steps_k, srs, color=PUB_COLORS["teal"], alpha=0.20, lw=0.9)
+    l2 = ax_sr.plot(steps_k, _ema(srs, 0.22), color=PUB_COLORS["teal"], lw=2.0, ls="--", label="近 40 局靠泊成功率 (%)")
+    ax_sr.set_ylabel("靠泊成功率 (%)")
+    ax_sr.set_ylim(-5.0, 108.0)
 
-    # 标出课程晋级时刻
     for idx in range(1, len(stages)):
         if stages[idx] != stages[idx - 1]:
-            ax_tr.axvline(steps_k[idx], color="#d97706", ls="--", lw=1.6)
+            ax_tr.axvline(steps_k[idx], color=PUB_COLORS["ochre"], ls="--", lw=1.25)
             ax_tr.text(
-                steps_k[idx] + 4.0,
-                max(rets) * 0.85,
-                f"课程晋级 -> {stages[idx]}",
-                color="#b45309",
-                fontsize=9.5,
-                fontweight="bold",
-                bbox=dict(boxstyle="round,pad=0.25", fc="#fffbeb", ec="#f59e0b", alpha=0.92),
+                steps_k[idx] + 14.0,
+                float(np.max(rets)) * 0.90,
+                f"晋级至 {stages[idx]}",
+                color=PUB_COLORS["ochre"],
+                fontsize=8.6,
+                va="top",
             )
 
     lines = l1 + l2
-    labels = [l.get_label() for l in lines]
-    ax_tr.legend(lines, labels, loc="lower right", fontsize=9.5, framealpha=0.92)
-    ax_tr.set_title("1. 静水 6-DOF PPO 训练收敛与课程自动晋级曲线", fontsize=12, fontweight="bold", pad=8)
+    ax_tr.legend(lines, [ln.get_label() for ln in lines], loc="lower right", frameon=True)
+    set_panel_title(ax_tr, "(a)", "静水 6-DOF PPO 课程训练收敛曲线")
 
-    # ---------- 左下：典型侧向大偏角入坞的双桨推力、航速与倾角时历 ----------
+    # ---------- (b) 左下：典型侧向偏角入坞双桨推力与运动学时历 ----------
     ax_ts = fig.add_subplot(gs[1, 0])
+    style_ax(ax_ts, twin_right=True)
     tr = featured_run["traj"]
     t_arr = np.asarray(tr["t"])
-    ax_ts.plot(t_arr, tr["t_left"], color="#2563eb", lw=1.9, label="左桨实际推力 (N)")
-    ax_ts.plot(t_arr, tr["t_right"], color="#ea580c", lw=1.9, label="右桨实际推力 (N)")
-    ax_ts.axhline(0.0, color="#64748b", lw=0.8, ls=":")
-    ax_ts.set_xlabel("靠泊时间 t (s)", fontsize=10.5)
-    ax_ts.set_ylabel("双桨推力 (N)", fontsize=10.5)
-    ax_ts.set_ylim(-80, 135)
-    ax_ts.grid(True, ls="--", alpha=0.35)
+    ax_ts.axhline(0.0, color=PUB_COLORS["muted"], lw=0.75)
+    l_tl = ax_ts.plot(t_arr, tr["t_left"], color=PUB_COLORS["navy"], lw=1.9, label="左桨推力 $T_L$ (N)")
+    l_tr = ax_ts.plot(t_arr, tr["t_right"], color=PUB_COLORS["ochre"], lw=1.9, label="右桨推力 $T_R$ (N)")
+    ax_ts.set_xlabel("靠泊时间 $t$ (s)")
+    ax_ts.set_ylabel("实际推进器推力 $T$ (N)")
+    ax_ts.set_xlim(0.0, float(t_arr[-1]) * 1.02)
+    ax_ts.set_ylim(-75.0, 145.0)
 
     ax_sp = ax_ts.twinx()
-    ax_sp.plot(t_arr, tr["speed"], color="#0f766e", lw=2.0, ls="-.", label="水平航速 (m/s)")
-    ax_sp.plot(t_arr, tr["dist"], color="#7c3aed", lw=1.6, ls="--", label="距泊位距离 (m)")
-    ax_sp.set_ylabel("航速 (m/s) / 距离 (m)", color="#0f766e", fontsize=10.5)
-    ax_sp.tick_params(axis="y", labelcolor="#0f766e")
+    style_twin_ax(ax_sp, PUB_COLORS["teal"])
+    l_sp = ax_sp.plot(t_arr, tr["speed"], color=PUB_COLORS["teal"], lw=1.8, ls="-.", label="水平航速 $U$ (m/s)")
+    l_ds = ax_sp.plot(t_arr, tr["dist"], color=PUB_COLORS["plum"], lw=1.6, ls="--", label="距泊位中心 $d$ (m)")
+    ax_sp.set_ylabel("航速 $U$ (m/s) / 距离 $d$ (m)")
 
-    h1, lb1 = ax_ts.get_legend_handles_labels()
-    h2, lb2 = ax_sp.get_legend_handles_labels()
-    ax_ts.legend(h1 + h2, lb1 + lb2, loc="upper right", fontsize=8.8, ncol=2, framealpha=0.92)
-    ax_ts.set_title(
-        f"2. 典型侧向偏角入坞控桨与减速曲线（耗时 {featured_run['duration_s']:.1f}s，终差 {featured_run['terminal_dist_m']*100:.1f}cm）",
-        fontsize=11.5,
-        fontweight="bold",
-        pad=8,
+    lines = l_tl + l_tr + l_sp + l_ds
+    ax_ts.legend(lines, [ln.get_label() for ln in lines], loc="upper right", ncol=2, frameon=True, fontsize=8.1)
+    set_panel_title(
+        ax_ts,
+        "(b)",
+        rf"典型侧向入坞推力与制动曲线 ($t={featured_run['duration_s']:.1f}\ \mathrm{{s}},\ d={featured_run['terminal_dist_m']*100:.1f}\ \mathrm{{cm}}$)",
     )
 
-    # ---------- 右侧整列：6 组多姿态 6-DOF 自主靠泊平面轨迹图 ----------
+    # ---------- (c) 右侧整列：工程海图风格多姿态静水靠泊平面轨迹 ----------
     ax_map = fig.add_subplot(gs[:, 1])
-    ax_map.set_facecolor("#e6f2fa")
-    draw_berth_geometry(ax_map)
+    draw_harbor_plan(ax_map, show_origin_label=True)
 
-    palette = ["#2563eb", "#dc2626", "#7c3aed", "#0891b2", "#ca8a04", "#059669"]
+    palette = [
+        PUB_COLORS["navy"],
+        PUB_COLORS["crimson"],
+        PUB_COLORS["plum"],
+        PUB_COLORS["steel"],
+        PUB_COLORS["ochre"],
+        PUB_COLORS["teal"],
+    ]
+    lstyles = ["-", "-", "--", "--", "-.", "-."]
+    ev_cn = {"success": "停稳", "dock_crash": "撞墙", "fender_crash": "撞护舷", "timeout": "超时"}
     for idx, (name, run) in enumerate(showcase_runs):
         col = palette[idx % len(palette)]
         rt = run["traj"]
         xs, ys, yaws = rt["x"], rt["y"], rt["yaw_rad"]
-        status = "成功" if run["is_success"] else run["event"]
-        lbl = f"{name} [{status}, {run['duration_s']:.1f}s, {run['terminal_dist_m']*100:.0f}cm/{run['terminal_yaw_err_deg']:.1f}°]"
-        ax_map.plot(xs, ys, color=col, lw=2.3, alpha=0.92, label=lbl, zorder=4)
-        # 起点船体姿态与终点船体姿态
-        draw_catamaran_outline(ax_map, xs[0], ys[0], yaws[0], color=col, alpha=0.35, lw=1.0)
+        st_str = ev_cn.get(run["event"], run["event"])
+        lbl = f"{name} [{st_str}, {run['duration_s']:.1f} s, {run['terminal_dist_m']*100:.0f} cm]"
+        ax_map.plot(xs, ys, color=col, ls=lstyles[idx], lw=2.0, alpha=0.92, label=lbl, zorder=4)
+        ax_map.scatter(xs[0], ys[0], color=col, s=30, zorder=6)
+        ax_map.scatter(xs[-1], ys[-1], facecolor="#FFFFFF", edgecolor=col, s=42, lw=1.5, zorder=7)
         if idx == 0:
-            # 为第一条重点展示曲线添加沿程虚影，直观展示摆正入坞动作
-            for k in np.linspace(1, len(xs) - 2, 4, dtype=int):
-                draw_catamaran_outline(ax_map, xs[k], ys[k], yaws[k], color=col, alpha=0.22, lw=0.8)
-            draw_catamaran_outline(ax_map, xs[-1], ys[-1], yaws[-1], color="#16a34a", alpha=0.65, lw=1.4)
+            # 仅对主展示轨迹绘制沿程真尺度双体船残影，保证图面通透无遮挡
+            for k in np.linspace(0, len(xs) - 1, 5, dtype=int):
+                a_hull = 0.45 if k == len(xs) - 1 else 0.16
+                c_hull = PUB_COLORS["teal"] if k == len(xs) - 1 else col
+                draw_catamaran_hull(ax_map, xs[k], ys[k], yaws[k], color=c_hull, alpha=a_hull, lw=0.85, zorder=5)
 
-    ax_map.set_aspect("equal", adjustable="box")
-    ax_map.set_xlim(-8.6, 3.0)
-    ax_map.set_ylim(-5.0, 5.4)
-    ax_map.set_xlabel("港区纵向 X (m) —— 船头最终朝 +X 进坞", fontsize=11)
-    ax_map.set_ylabel("港区横向 Y (m)", fontsize=11)
-    ax_map.grid(True, ls=":", color="#94a3b8", alpha=0.45)
-    ax_map.legend(loc="lower left", fontsize=8.6, framealpha=0.95, title="6 组典型起始位姿实测轨迹", title_fontsize=9.4)
-
+    # 克制无花哨底框的批量实测统计摘要
     summary_txt = (
-        f"50 局随机测试统计 ({eval_stats['stage']})\n"
-        f"• 成功率: {eval_stats['success_rate']*100:.1f}%  |  撞击率: {eval_stats['crash_rate']*100:.1f}%\n"
-        f"• 成功局平均终差: {eval_stats['mean_success_dist_cm']:.1f} cm, {eval_stats['mean_success_yaw_deg']:.1f}°\n"
-        f"• 护舷力均值: {eval_stats['mean_max_fender_n']:.1f} N (混凝土撞击 {eval_stats['hard_dock_hit_episodes']} 局)\n"
-        f"• 成功局平均靠泊耗时: {eval_stats['mean_success_duration_s']:.1f} s"
+        f"批量盲测统计 ({eval_stats['stage']}, $N={eval_stats['n_episodes']}$)\n"
+        f"成功率 {eval_stats['success_rate']*100:.1f}%  |  撞击率 {eval_stats['crash_rate']*100:.1f}%\n"
+        f"成功局终差 {eval_stats['mean_success_dist_cm']:.1f} cm / {eval_stats['mean_success_yaw_deg']:.1f}°  |  耗时 {eval_stats['mean_success_duration_s']:.1f} s"
     )
     ax_map.text(
         -8.35,
-        5.15,
+        4.85,
         summary_txt,
         va="top",
         ha="left",
-        fontsize=9.3,
-        bbox=dict(boxstyle="round,pad=0.42", fc="white", ec="#0284c7", lw=1.3, alpha=0.95),
+        fontsize=8.4,
+        color="#1F2937",
+        bbox=dict(boxstyle="square,pad=0.38", fc="#FFFFFF", ec="#D1D5DB", lw=0.75, alpha=0.94),
         zorder=8,
     )
-    ax_map.set_title("3. 6-DOF 双体清洁船多姿态静水自主靠泊平面轨迹实测", fontsize=12.5, fontweight="bold", pad=8)
 
-    fig.suptitle(
-        "模块二阶段验收：静水 6-DOF 无人船 PPO 基线训练收敛与自主靠泊轨迹实测",
-        fontsize=15,
-        fontweight="bold",
-        y=0.985,
-    )
-    fig.subplots_adjust(left=0.055, right=0.985, top=0.915, bottom=0.075)
+    style_ax(ax_map, box=True)
+    ax_map.set_aspect("equal", adjustable="box")
+    ax_map.set_xlim(-8.6, 2.85)
+    ax_map.set_ylim(-5.65, 5.15)
+    ax_map.set_xlabel(r"港区纵向 $X$ (m)")
+    ax_map.set_ylabel(r"港区横向 $Y$ (m)")
+    ax_map.legend(loc="lower left", fontsize=7.9, frameon=True)
+    set_panel_title(ax_map, "(c)", "多初始位姿 6-DOF 双体清洁船静水自主靠泊轨迹")
+
+    fig.subplots_adjust(left=0.055, right=0.975, top=0.945, bottom=0.075)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=100)
+    fig.savefig(out_path, dpi=150)
     plt.close(fig)
 
 
 def render_3d_filmstrip(featured_run: dict[str, Any], out_path: Path, hold_duration_s: float = 1.5) -> None:
-    """将重点靠泊回合的 6 个关键时刻拼成 1600x900 宽屏 2x3 实景连环画（带清晰中文 HUD）。"""
+    """生成论文出版风格（纯白底、细边框、(a)~(f) 左上标号）16:9 2×3 3D 靠泊序列图（2400×1350）。"""
     frames = featured_run["frames"]
     tr = featured_run["traj"]
     n = len(frames)
     assert n >= 6
 
-    # 选取 6 个有代表性的阶段帧：起点、转向、临口、入坞、减速对正、停稳成功
     indices = [
         0,
         int(0.18 * (n - 1)),
@@ -370,58 +318,54 @@ def render_3d_filmstrip(featured_run: dict[str, Any], out_path: Path, hold_durat
         int(0.80 * (n - 1)),
         n - 1,
     ]
-    stage_names = [
-        "① 港外侧向大偏角出发",
-        "② 双桨差速转向对准泊口",
-        "③ 平稳对口滑入 U 型泊位",
-        "④ 倒车制动减速纠偏",
-        "⑤ 进入泊位中心精停保持",
-        f"⑥ 连续停稳 {hold_duration_s:.1f}s 靠泊成功",
+    stage_tags = [
+        ("(a)", "港外大偏角起航"),
+        ("(b)", "双桨差速转向对口"),
+        ("(c)", "对正中轴滑入泊口"),
+        ("(d)", "倒车制动减速纠偏"),
+        ("(e)", "泊位中心精停保持"),
+        ("(f)", f"连续停稳 {hold_duration_s:.1f} s 完成"),
     ]
 
-    canvas_w, canvas_h = 1600, 900
-    header_h = 54
-    pad = 12
-    cell_w = (canvas_w - 4 * pad) // 3
-    cell_h = (canvas_h - header_h - 3 * pad) // 2
+    canvas_w, canvas_h = 2400, 1350
+    margin_x = 36
+    margin_y = 26
+    gap_x = 24
+    gap_y = 22
+    top_cap_h = 36
+    bot_cap_h = 34
 
-    canvas = Image.new("RGB", (canvas_w, canvas_h), (18, 24, 34))
+    cell_w = (canvas_w - 2 * margin_x - 2 * gap_x) // 3
+    img_h = (canvas_h - 2 * margin_y - gap_y - 2 * (top_cap_h + bot_cap_h)) // 2
+
+    canvas = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
     draw = ImageDraw.Draw(canvas)
-    title_font = load_pil_font(24)
-    label_font = load_pil_font(17)
-    hud_font = load_pil_font(14)
+    tag_font = load_pil_font(23, bold=True)
+    sub_font = load_pil_font(22, bold=False)
+    hud_font = load_pil_font(19, bold=False)
 
-    title_str = (
-        f"6-DOF 无人清洁船自主靠泊 3D 实景关键帧序列"
-        f"（起点 x={tr['x'][0]:.1f}m, y={tr['y'][0]:+.1f}m, 偏航 {tr['yaw_deg'][0]:+.0f}° → 停稳终差 {featured_run['terminal_dist_m']*100:.1f}cm）"
-    )
-    draw.text((pad + 4, 12), title_str, fill=(242, 246, 252), font=title_font)
-
-    for slot, (idx, st_name) in enumerate(zip(indices, stage_names)):
+    for slot, (idx, (tag, desc)) in enumerate(zip(indices, stage_tags)):
         r = slot // 3
         c = slot % 3
-        x0 = pad + c * (cell_w + pad)
-        y0 = header_h + pad + r * (cell_h + pad)
+        x0 = margin_x + c * (cell_w + gap_x)
+        y_top = margin_y + r * (top_cap_h + img_h + bot_cap_h + gap_y)
+        y_img = y_top + top_cap_h
 
-        img = Image.fromarray(frames[idx]).resize((cell_w, cell_h), Image.Resampling.LANCZOS)
-        canvas.paste(img, (x0, y0))
+        # 顶刊纯白左上标题行：(a) 阶段描述  t = ... s
+        draw.text((x0, y_top + 2), tag, fill=(17, 24, 39), font=tag_font)
+        draw.text((x0 + 42, y_top + 3), f"{desc}  (t = {tr['t'][idx]:.1f} s)", fill=(31, 41, 55), font=sub_font)
 
-        # 顶部半透明标题条 + 底部实时物理 HUD 条
-        overlay = Image.new("RGBA", (cell_w, cell_h), (0, 0, 0, 0))
-        odraw = ImageDraw.Draw(overlay)
-        odraw.rectangle([(0, 0), (cell_w, 32)], fill=(12, 20, 32, 195))
-        odraw.rectangle([(0, cell_h - 30), (cell_w, cell_h)], fill=(12, 20, 32, 195))
-        odraw.text((10, 6), st_name, fill=(250, 250, 255, 255), font=label_font)
+        # 3D 渲染画面 + 细灰色学术边框
+        img = Image.fromarray(frames[idx]).resize((cell_w, img_h), Image.Resampling.LANCZOS)
+        canvas.paste(img, (x0, y_img))
+        draw.rectangle([(x0, y_img), (x0 + cell_w - 1, y_img + img_h - 1)], outline=(203, 213, 225), width=2)
+
+        # 底部纯白单行物理遥测注脚
         hud_txt = (
-            f"t={tr['t'][idx]:4.1f}s | 距心 {tr['dist'][idx]:4.2f}m | "
-            f"偏航 {tr['yaw_deg'][idx]:+5.1f}° | 航速 {tr['speed'][idx]:4.2f}m/s | "
-            f"护舷力 {tr['fender_n'][idx]:4.1f}N"
+            f"d = {tr['dist'][idx]:.2f} m   |   ψ = {tr['yaw_deg'][idx]:+.1f}°   |   "
+            f"U = {tr['speed'][idx]:.2f} m/s   |   F_fender = {tr['fender_n'][idx]:.1f} N"
         )
-        odraw.text((10, cell_h - 24), hud_txt, fill=(147, 235, 188, 255), font=hud_font)
-
-        tile = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-        canvas.paste(tile, (x0, y0))
-        draw.rectangle([(x0, y0), (x0 + cell_w - 1, y0 + cell_h - 1)], outline=(70, 95, 125), width=2)
+        draw.text((x0 + 4, y_img + img_h + 6), hud_txt, fill=(75, 85, 99), font=hud_font)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path)
@@ -439,28 +383,9 @@ def export_mp4_video(featured_run: dict[str, Any], out_mp4: Path, fps: int = 20)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     cmd = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "rawvideo",
-        "-vcodec",
-        "rawvideo",
-        "-s",
-        f"{w}x{h}",
-        "-pix_fmt",
-        "rgb24",
-        "-r",
-        str(fps),
-        "-i",
-        "-",
-        "-an",
-        "-vcodec",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        "20",
-        str(out_mp4),
+        ffmpeg, "-y", "-f", "rawvideo", "-vcodec", "rawvideo",
+        "-s", f"{w}x{h}", "-pix_fmt", "rgb24", "-r", str(fps), "-i", "-",
+        "-an", "-vcodec", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", str(out_mp4),
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert proc.stdin is not None
@@ -468,13 +393,13 @@ def export_mp4_video(featured_run: dict[str, Any], out_mp4: Path, fps: int = 20)
         img = Image.fromarray(frame).convert("RGBA")
         ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         od = ImageDraw.Draw(ov)
-        od.rectangle([(0, h - 42), (w, h)], fill=(12, 20, 32, 195))
+        od.rectangle([(0, h - 40), (w, h)], fill=(17, 24, 39, 185))
         txt = (
-            f"6-DOF 无人清洁船自主靠泊 | t={tr['t'][idx]:4.1f}s | 距离={tr['dist'][idx]:4.2f}m | "
-            f"偏航={tr['yaw_deg'][idx]:+5.1f}° | 航速={tr['speed'][idx]:4.2f}m/s | "
-            f"推力=[{tr['t_left'][idx]:+5.1f}, {tr['t_right'][idx]:+5.1f}]N | 护舷力={tr['fender_n'][idx]:4.1f}N"
+            f"6-DOF USV Berthing | t={tr['t'][idx]:4.1f}s | d={tr['dist'][idx]:4.2f}m | "
+            f"ψ={tr['yaw_deg'][idx]:+5.1f}° | U={tr['speed'][idx]:4.2f}m/s | "
+            f"T=[{tr['t_left'][idx]:+5.1f}, {tr['t_right'][idx]:+5.1f}]N | F_fender={tr['fender_n'][idx]:4.1f}N"
         )
-        od.text((16, h - 34), txt, fill=(236, 248, 255, 255), font=font)
+        od.text((16, h - 32), txt, fill=(241, 245, 249, 255), font=font)
         comp = Image.alpha_composite(img, ov).convert("RGB")
         proc.stdin.write(comp.tobytes())
     proc.stdin.close()
@@ -486,7 +411,13 @@ def main() -> None:
     p.add_argument("--run-dir", type=str, default="runs/calm_ppo_baseline")
     p.add_argument("--actor-file", type=str, default="best_actor.pt")
     p.add_argument("--stage", type=str, default="calm_std")
+    p.add_argument("--sea-state", type=str, default="")
+    p.add_argument("--domain-rand", action="store_true")
+    p.add_argument("--sensor-noise", action="store_true")
+    p.add_argument("--history-len", type=int, default=0, help="0 表示按权重 obs_dim/meta 自动推断")
     p.add_argument("--n-eval", type=int, default=50)
+    p.add_argument("--reuse-eval", action="store_true")
+    p.add_argument("--skip-mp4", action="store_true")
     p.add_argument("--artifact-dir", type=str, default="")
     p.add_argument("--prev-summary", type=str, default="")
     args = p.parse_args()
@@ -494,9 +425,25 @@ def main() -> None:
     run_dir = Path(args.run_dir)
     actor_path = run_dir / args.actor_file
     summary_path = run_dir / "train_summary.json"
+    eval_json_path = run_dir / f"eval_{args.stage}.json"
     actor, meta = load_standalone_actor(actor_path, device="cpu")
     with summary_path.open("r", encoding="utf-8") as f:
         train_summary = json.load(f)
+
+    if args.history_len > 0:
+        history_len = int(args.history_len)
+        include_ideal_thrust = (actor.obs_dim // max(history_len, 1)) == 19
+    elif "history_len" in meta:
+        history_len = int(meta["history_len"])
+        include_ideal_thrust = bool(meta.get("include_ideal_thrust_obs", False))
+    elif actor.obs_dim % 17 == 0:
+        history_len = actor.obs_dim // 17
+        include_ideal_thrust = False
+    elif actor.obs_dim % 19 == 0:
+        history_len = actor.obs_dim // 19
+        include_ideal_thrust = True
+    else:
+        raise ValueError(f"Unsupported actor.obs_dim={actor.obs_dim}; specify --history-len explicitly.")
 
     if args.prev_summary:
         with Path(args.prev_summary).open("r", encoding="utf-8") as f:
@@ -509,51 +456,49 @@ def main() -> None:
         ]
         train_summary = {**train_summary, "history": stitched}
 
-    # 1. 批量 50 局随机测试（部署态纯 Actor，完全脱离 Critic）
-    env = USVBerthingEnv(curriculum_stage=args.stage)
+    env = USVBerthingEnv(
+        curriculum_stage=args.stage,
+        sea_state=args.sea_state if args.sea_state else None,
+        history_len=history_len,
+        domain_randomization=args.domain_rand,
+        sensor_noise=args.sensor_noise,
+        include_ideal_thrust_obs=include_ideal_thrust,
+    )
     try:
-        results = []
-        for i in range(args.n_eval):
-            res = rollout_episode(env, actor, seed=1000 + i, record_frames=False)
-            results.append(res)
+        if args.reuse_eval and eval_json_path.exists():
+            with eval_json_path.open("r", encoding="utf-8") as f:
+                eval_stats = json.load(f)
+        else:
+            results = [rollout_episode(env, actor, seed=1000 + i, record_frames=False) for i in range(args.n_eval)]
+            succ_runs = [r for r in results if r["is_success"]]
+            crash_runs = [r for r in results if r["event"] in ("dock_crash", "fender_crash", "capsize")]
+            timeout_runs = [r for r in results if r["event"] == "timeout"]
+            hard_dock_hits = sum(1 for r in results if r["max_dock_force_n"] > 1.0)
+            eval_stats = {
+                "stage": args.stage,
+                "n_episodes": len(results),
+                "actor_meta": meta,
+                "success_rate": len(succ_runs) / len(results),
+                "crash_rate": len(crash_runs) / len(results),
+                "timeout_rate": len(timeout_runs) / len(results),
+                "hard_dock_hit_episodes": hard_dock_hits,
+                "mean_return": float(np.mean([r["ep_return"] for r in results])),
+                "mean_terminal_dist_cm": float(np.mean([r["terminal_dist_m"] * 100.0 for r in results])),
+                "mean_terminal_yaw_deg": float(np.mean([r["terminal_yaw_err_deg"] for r in results])),
+                "mean_success_dist_cm": float(np.mean([r["terminal_dist_m"] * 100.0 for r in succ_runs]) if succ_runs else 0.0),
+                "mean_success_yaw_deg": float(np.mean([r["terminal_yaw_err_deg"] for r in succ_runs]) if succ_runs else 0.0),
+                "mean_success_duration_s": float(np.mean([r["duration_s"] for r in succ_runs]) if succ_runs else 0.0),
+                "mean_max_fender_n": float(np.mean([r["max_fender_force_n"] for r in results])),
+                "p95_max_fender_n": float(np.percentile([r["max_fender_force_n"] for r in results], 95)),
+                "mean_energy": float(np.mean([r["energy_acc"] for r in results])),
+                "mean_smoothness": float(np.mean([r["smooth_acc"] for r in results])),
+            }
+            with eval_json_path.open("w", encoding="utf-8") as f:
+                json.dump(eval_stats, f, ensure_ascii=False, indent=2)
 
-        succ_runs = [r for r in results if r["is_success"]]
-        crash_runs = [r for r in results if r["event"] in ("dock_crash", "fender_crash", "capsize")]
-        timeout_runs = [r for r in results if r["event"] == "timeout"]
-        hard_dock_hits = sum(1 for r in results if r["max_dock_force_n"] > 1.0)
-
-        eval_stats = {
-            "stage": args.stage,
-            "n_episodes": len(results),
-            "actor_meta": meta,
-            "success_rate": len(succ_runs) / len(results),
-            "crash_rate": len(crash_runs) / len(results),
-            "timeout_rate": len(timeout_runs) / len(results),
-            "hard_dock_hit_episodes": hard_dock_hits,
-            "mean_return": float(np.mean([r["ep_return"] for r in results])),
-            "mean_terminal_dist_cm": float(np.mean([r["terminal_dist_m"] * 100.0 for r in results])),
-            "mean_terminal_yaw_deg": float(np.mean([r["terminal_yaw_err_deg"] for r in results])),
-            "mean_success_dist_cm": float(
-                np.mean([r["terminal_dist_m"] * 100.0 for r in succ_runs]) if succ_runs else 0.0
-            ),
-            "mean_success_yaw_deg": float(
-                np.mean([r["terminal_yaw_err_deg"] for r in succ_runs]) if succ_runs else 0.0
-            ),
-            "mean_success_duration_s": float(
-                np.mean([r["duration_s"] for r in succ_runs]) if succ_runs else 0.0
-            ),
-            "mean_max_fender_n": float(np.mean([r["max_fender_force_n"] for r in results])),
-            "p95_max_fender_n": float(np.percentile([r["max_fender_force_n"] for r in results], 95)),
-            "mean_energy": float(np.mean([r["energy_acc"] for r in results])),
-            "mean_smoothness": float(np.mean([r["smooth_acc"] for r in results])),
-        }
-        with (run_dir / f"eval_{args.stage}.json").open("w", encoding="utf-8") as f:
-            json.dump(eval_stats, f, ensure_ascii=False, indent=2)
-
-        # 2. 运行 6 组典型起始位姿用于可视化展示（含左舷、右舷、大偏角）
         canonical_cases = [
-            ("左舷大偏角 (-6.2, +2.4, -35°)", {"init_pos": (-6.2, 2.4, 0.0), "init_yaw": np.deg2rad(-35.0), "init_vel_body": np.zeros(6)}),
-            ("右舷大偏角 (-6.2, -2.4, +40°)", {"init_pos": (-6.2, -2.4, 0.0), "init_yaw": np.deg2rad(40.0), "init_vel_body": np.zeros(6)}),
+            ("左舷偏角 (-6.2, +2.4, -35°)", {"init_pos": (-6.2, 2.4, 0.0), "init_yaw": np.deg2rad(-35.0), "init_vel_body": np.zeros(6)}),
+            ("右舷偏角 (-6.2, -2.4, +40°)", {"init_pos": (-6.2, -2.4, 0.0), "init_yaw": np.deg2rad(40.0), "init_vel_body": np.zeros(6)}),
             ("左侧逆角 (-5.0, +2.8, +55°)", {"init_pos": (-5.0, 2.8, 0.0), "init_yaw": np.deg2rad(55.0), "init_vel_body": np.zeros(6)}),
             ("右侧逆角 (-5.0, -2.8, -55°)", {"init_pos": (-5.0, -2.8, 0.0), "init_yaw": np.deg2rad(-55.0), "init_vel_body": np.zeros(6)}),
             ("远距偏航 (-7.2, +1.0, -65°)", {"init_pos": (-7.2, 1.0, 0.0), "init_yaw": np.deg2rad(-65.0), "init_vel_body": np.zeros(6)}),
@@ -561,7 +506,6 @@ def main() -> None:
         ]
         showcase_runs: list[tuple[str, dict[str, Any]]] = []
         for idx, (label, opts) in enumerate(canonical_cases):
-            # 第 1 个典型场景同时录制 3D 高清帧用于连环画与 MP4
             r = rollout_episode(
                 env, actor, seed=2000 + idx, options=opts, record_frames=(idx == 0), frame_size=(960, 540)
             )
@@ -572,14 +516,13 @@ def main() -> None:
     finally:
         env.close()
 
-    # 3. 绘图、生成 3D 连环画与 MP4 演示视频
     fig1_path = run_dir / "calm_ppo_training_and_trajectories.png"
     fig2_path = run_dir / "calm_ppo_berthing_filmstrip_3d.png"
     mp4_path = run_dir / "berthing_demo_calm.mp4"
 
     plot_training_and_trajectories(train_summary, showcase_runs, featured_run, eval_stats, fig1_path)
     render_3d_filmstrip(featured_run, fig2_path, hold_duration_s=hold_duration_s)
-    mp4_ok = export_mp4_video(featured_run, mp4_path, fps=20)
+    mp4_ok = True if args.skip_mp4 else export_mp4_video(featured_run, mp4_path, fps=20)
 
     if args.artifact_dir:
         art = Path(args.artifact_dir)

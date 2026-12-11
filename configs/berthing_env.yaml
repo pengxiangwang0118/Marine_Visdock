@@ -24,15 +24,15 @@ sensor_noise_std:
   gyro_radps: 0.02               # 三轴陀螺仪角速度噪声 (rad/s)
 
 success_criteria:
-  pos_tol_m: 0.30                # 终端位置误差容限 (m)
-  yaw_tol_deg: 10.0              # 终端航向误差容限 (deg)
-  speed_tol_mps: 0.18            # 终端水平速度容限 (m/s)
-  yaw_rate_tol_radps: 0.18       # 终端艏摇角速度容限 (rad/s)
+  pos_tol_m: 0.40                # 终端位置误差容限 (m)（0.20 L，兼顾 2~3 级波浪一阶荡幅与泊位居中）
+  yaw_tol_deg: 12.0              # 终端航向误差容限 (deg)（兼顾波浪首摇与欠驱动抗流微偏角）
+  speed_tol_mps: 0.25            # 终端水平速度容限 (m/s)（< 0.5 节，避免低于波浪水质点轨道速度）
+  yaw_rate_tol_radps: 0.22       # 终端艏摇角速度容限 (rad/s)
   hold_duration_s: 1.5           # 须在泊位内连续停稳保持时间 (s) -> 30 步
 
 safety_limits:
   dock_crash_force_n: 25.0       # 混凝土码头碰撞即判猛烈撞击的法向力阈值 (N)
-  fender_safe_force_n: 150.0     # 橡胶护舷允许轻触的安全上限 (N)
+  fender_safe_force_n: 180.0     # 橡胶护舷允许轻触靠泊的安全上限 (N)（远低于 400 N 猛撞阈值）
   fender_crash_force_n: 400.0    # 橡胶护舷猛烈撞击终止阈值 (N)
   max_tilt_deg: 35.0             # 6-DOF 最大安全横摇/纵摇倾角 (deg)
   bounds_x: [-14.0, 3.5]         # 港区 X 方向安全边界 (m)
@@ -44,7 +44,7 @@ reward_weights:
   heading_pot: 0.60              # 近距航向对准势能差权重（Δ[exp(-d/3)*cos(yaw)]）
   dist_cost: -0.012              # 距泊位越远每步扣分越多（迫使主动靠近）
   heading_cost: -0.008           # 偏离参考入坞航向每步扣分
-  near_yaw_cost: -0.015          # 近距（d < 1.8 m）未对正泊位航向扣分
+  near_yaw_cost: -0.045          # 近距（d < 1.8 m）未对正泊位航向扣分（促使入坞后积极摆正船头）
   near_speed_cost: -0.020        # 近距（d < 1.5 m）高速未减速扣分（主动教会倒车制动）
   precision_bonus: 0.05          # 泊位极近距（d < 0.75 m）居中+对正+低速精停引导
   hold_step_bonus: 0.18          # 满足停稳条件期间每步保持奖励
@@ -103,6 +103,18 @@ curriculum_stages:
     init_r_range: [-0.10, 0.10]
   wave_rough:
     sea_state: "rough"
+    x_range: [-7.5, -3.5]
+    y_range: [-3.2, 3.2]
+    yaw_range_deg: [-75.0, 75.0]
+    init_u_range: [-0.10, 0.35]
+    init_v_range: [-0.15, 0.15]
+    init_r_range: [-0.12, 0.12]
+  wave_mixed:
+    sea_state_probs:
+      calm: 0.10
+      mild: 0.20
+      moderate: 0.35
+      rough: 0.35
     x_range: [-7.5, -3.5]
     y_range: [-3.2, 3.2]
     yaw_range_deg: [-75.0, 75.0]

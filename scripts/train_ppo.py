@@ -46,6 +46,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--stages", type=str, default="calm_easy,calm_std")
     p.add_argument("--sea-state", type=str, default="", help="可选：强制覆写所有阶段海况")
     p.add_argument("--promote-sr", type=float, default=0.80)
+    p.add_argument("--promote-min-eps", type=int, default=40)
     p.add_argument("--history-len", type=int, default=1)
     p.add_argument("--domain-rand", action="store_true")
     p.add_argument("--sensor-noise", action="store_true")
@@ -53,6 +54,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sync-vec", action="store_true")
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--min-lr", type=float, default=3e-5)
+    p.add_argument("--init-log-std", type=float, default=-0.55)
     p.add_argument("--resume-from", type=str, default="")
     return p.parse_args()
 
@@ -70,10 +72,22 @@ def main() -> None:
         use_privileged_critic=args.privileged_critic,
         curriculum_stages=stages,
         promote_success_rate=args.promote_sr,
+        promote_min_episodes=args.promote_min_eps,
         learning_rate=args.lr,
         min_learning_rate=args.min_lr,
+        init_log_std=args.init_log_std,
         resume_from=args.resume_from,
         save_dir=str(Path(args.save_dir)),
+        extra_meta={
+            "history_len": int(args.history_len),
+            "single_obs_dim": 17,
+            "include_ideal_thrust_obs": False,
+            "domain_randomization": bool(args.domain_rand),
+            "sensor_noise": bool(args.sensor_noise),
+            "sea_state_override": args.sea_state if args.sea_state else None,
+            "stages": list(stages),
+            "seed": int(args.seed),
+        },
     )
 
     factory = BerthingEnvFactory(

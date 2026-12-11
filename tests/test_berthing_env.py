@@ -19,7 +19,7 @@ def test_gymnasium_official_check_env() -> None:
 
 
 def test_deterministic_reset_and_history_stacking() -> None:
-    """验证同种子 reset 确定性、17 维常规观测、滑窗拼接、旧版 19 维兼容与 20 维特权通道。"""
+    """验证同种子 reset 确定性、17 维常规观测、滑窗拼接、旧版 19 维兼容与 28 维特权通道。"""
     env1 = USVBerthingEnv(curriculum_stage="calm_std", history_len=4)
     env2 = USVBerthingEnv(curriculum_stage="calm_std", history_len=4)
     env_legacy = USVBerthingEnv(curriculum_stage="calm_std", include_ideal_thrust_obs=True)
@@ -27,11 +27,13 @@ def test_deterministic_reset_and_history_stacking() -> None:
         obs1, info1 = env1.reset(seed=42)
         obs2, info2 = env2.reset(seed=42)
         assert SINGLE_OBS_DIM == 17
-        assert PRIVILEGED_OBS_DIM == 20
+        assert PRIVILEGED_OBS_DIM == 28
         assert obs1.shape == (SINGLE_OBS_DIM * 4,)
         assert np.allclose(obs1, obs2)
         assert info1["privileged_obs"].shape == (PRIVILEGED_OBS_DIM,)
         assert np.all(np.isfinite(info1["privileged_obs"]))
+        # 静水海况下 [16:20] 海况统计特征严格为 0
+        assert np.allclose(info1["privileged_obs"][16:20], 0.0)
         assert info1["fender_force_n"] == 0.0
         assert info1["dock_force_n"] == 0.0
 
@@ -56,12 +58,17 @@ def test_sensor_noise_and_wave_curriculum_stages() -> None:
         # 开启传感器噪声后常规观测不同，但仍在合法范围内
         assert not np.allclose(obs_c, obs_n)
         assert np.all(np.isfinite(obs_n))
-        # 推进若干步确认特权通道真实记录非零波浪载荷
+        # 推进若干步确认特权通道真实记录推进器推力[8:10]、海况谱[16:20]与非零波浪载荷[20:26]
         for _ in range(10):
-            _, _, term, trunc, info_step = env_noisy.step(np.array([0.2, 0.2], dtype=np.float32))
+            _, _, term, trunc, info_step = env_noisy.step(np.array([0.5, 0.5], dtype=np.float32))
             if term or trunc:
                 break
-        assert np.linalg.norm(info_step["privileged_obs"][12:18]) > 1e-3
+        priv = info_step["privileged_obs"]
+        assert priv.shape == (28,)
+        assert priv[8] > 0.1 and priv[9] > 0.1  # 真实推进器推力非零
+        assert priv[16] > 0.3 and priv[17] > 0.4  # Hs / Tp 海况参数非零
+        assert abs(np.hypot(priv[18], priv[19]) - 1.0) < 1e-5  # cos/sin 单位圆
+        assert np.linalg.norm(priv[20:26]) > 1e-3  # 6-DOF 瞬时波浪载荷非零
     finally:
         env_clean.close()
         env_noisy.close()
