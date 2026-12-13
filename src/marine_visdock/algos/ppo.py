@@ -356,18 +356,6 @@ class ActorCritic(nn.Module):
         self.actor_logstd = nn.Parameter(
             torch.full((1, self.act_dim), float(init_log_std), dtype=torch.float32)
         )
-        if self.aux_out_dim > 0:
-            feat_dim = self.hidden_dims[-1] if self.hidden_dims else self.actor.obs_dim
-            self.aux_head: nn.Module | None = _build_mlp(
-                feat_dim,
-                (self.aux_hidden_dim,),
-                self.aux_out_dim,
-                out_std=0.1,
-                activation=self.activation,
-                use_layer_norm=self.use_layer_norm,
-            )
-        else:
-            self.aux_head = None
         if self.critic_arch == "dual":
             self.critic: nn.Module = DualBranchCritic(
                 obs_dim=self.obs_dim,
@@ -386,6 +374,20 @@ class ActorCritic(nn.Module):
                 activation=self.activation,
                 use_layer_norm=self.use_layer_norm,
             )
+        # 在独立 RNG 作用域内构建 aux_head，保证对照实验中 actor/critic 初始权重与后续采样随机流严格对齐
+        if self.aux_out_dim > 0:
+            feat_dim = self.hidden_dims[-1] if self.hidden_dims else self.actor.obs_dim
+            with torch.random.fork_rng(devices=[]):
+                self.aux_head: nn.Module | None = _build_mlp(
+                    feat_dim,
+                    (self.aux_hidden_dim,),
+                    self.aux_out_dim,
+                    out_std=0.1,
+                    activation=self.activation,
+                    use_layer_norm=self.use_layer_norm,
+                )
+        else:
+            self.aux_head = None
 
     def _actor_input(
         self, obs: torch.Tensor, privileged_obs: torch.Tensor | None = None

@@ -641,3 +641,18 @@ def test_ppo_stage3_aux_estimator_and_zero_priv_export_smoke(tmp_path: Path) -> 
     assert act.shape == (2,)
     assert np.all(np.isfinite(act))
     assert np.all(np.abs(act) <= 1.0)
+
+    # 验证 aux_head 的构建不扰动 actor/critic 初始权重及外部 PyTorch RNG 流（保证控制变量严格对齐）
+    from marine_visdock.algos.ppo import ActorCritic
+
+    torch.manual_seed(1234)
+    ac_no_aux = ActorCritic(68, 2, 35, (64, 64), critic_hidden_dims=(128, 64), critic_arch="dual", aux_out_dim=0)
+    r_no_aux = torch.randn(4)
+    torch.manual_seed(1234)
+    ac_with_aux = ActorCritic(68, 2, 35, (64, 64), critic_hidden_dims=(128, 64), critic_arch="dual", aux_out_dim=6)
+    r_with_aux = torch.randn(4)
+    for k, v in ac_no_aux.actor.state_dict().items():
+        assert torch.equal(v, ac_with_aux.actor.state_dict()[k])
+    for k, v in ac_no_aux.critic.state_dict().items():
+        assert torch.equal(v, ac_with_aux.critic.state_dict()[k])
+    assert torch.equal(r_no_aux, r_with_aux)
