@@ -215,6 +215,9 @@ class ActorCritic(nn.Module):
         use_obs_norm: bool = False,
         obs_norm_dim: int = 17,
         oracle_actor: bool = False,
+        priv_static_slice: tuple[int, int] = (0, 5),
+        priv_static_noise_std: float = 0.0,
+        priv_static_dropout: float = 0.0,
     ) -> None:
         super().__init__()
         self.obs_dim = int(obs_dim)
@@ -231,6 +234,11 @@ class ActorCritic(nn.Module):
         self.use_obs_norm = bool(use_obs_norm)
         self.obs_norm_dim = int(obs_norm_dim)
         self.oracle_actor = bool(oracle_actor)
+        s0, s1 = int(priv_static_slice[0]), int(priv_static_slice[1])
+        self.priv_static_slice = (max(0, s0), max(0, min(s1, self.privileged_dim)))
+        self.priv_static_noise_std = float(priv_static_noise_std)
+        self.priv_static_dropout = float(priv_static_dropout)
+        self._priv_gate: float = 1.0
         if self.oracle_actor and self.privileged_dim <= 0:
             raise ValueError("oracle_actor=True requires privileged_dim > 0.")
         self.actor_priv_dim = self.privileged_dim if self.oracle_actor else 0
@@ -267,31 +275,73 @@ class ActorCritic(nn.Module):
             raise ValueError("Oracle Actor requires privileged_obs when oracle_actor=True.")
         return torch.cat([obs, privileged_obs], dim=-1)
 
+    def set_priv_gate(self, gate: float) -> None:
+        """设置 Critic 特权通道门控系数 gate ∈ [0, 1]（0 表示完全屏蔽特权底牌）。"""
+        self._priv_gate = float(np.clip(gate, 0.0, 1.0))
+
+    def _transform_critic_priv(
+        self, privileged_obs: torch.Tensor, *, apply_priv_reg: bool = False
+    ) -> torch.Tensor:
+        if self._priv_gate <= 0.0:
+            return torch.zeros_like(privileged_obs)
+        p = privileged_obs
+        s0, s1 = self.priv_static_slice
+        if (
+            apply_priv_reg
+            and s1 > s0
+            and (self.priv_static_noise_std > 0.0 or self.priv_static_dropout > 0.0)
+        ):
+            p = p.clone()
+            static_part = p[..., s0:s1]
+            if self.priv_static_noise_std > 0.0:
+                static_part = static_part + torch.randn_like(static_part) * self.priv_static_noise_std
+            if self.priv_static_dropout > 0.0:
+                keep_prob = 1.0 - self.priv_static_dropout
+                mask = (torch.rand_like(static_part) < keep_prob).to(static_part.dtype) / keep_prob
+                static_part = static_part * mask
+            p[..., s0:s1] = static_part
+        if self._priv_gate < 1.0:
+            p = p * self._priv_gate
+        return p
+
     def _critic_input(
-        self, obs: torch.Tensor, privileged_obs: torch.Tensor | None = None
+        self,
+        obs: torch.Tensor,
+        privileged_obs: torch.Tensor | None = None,
+        *,
+        apply_priv_reg: bool = False,
     ) -> torch.Tensor:
         norm_obs = self.actor.normalize_regular_obs(obs)
         if self.privileged_dim <= 0:
             return norm_obs
         if privileged_obs is None:
             raise ValueError("Asymmetric Critic requires privileged_obs when privileged_dim > 0.")
-        return torch.cat([norm_obs, privileged_obs], dim=-1)
+        priv_eff = self._transform_critic_priv(privileged_obs, apply_priv_reg=apply_priv_reg)
+        return torch.cat([norm_obs, priv_eff], dim=-1)
 
     def get_value(
-        self, obs: torch.Tensor, privileged_obs: torch.Tensor | None = None
+        self,
+        obs: torch.Tensor,
+        privileged_obs: torch.Tensor | None = None,
+        *,
+        apply_priv_reg: bool = False,
     ) -> torch.Tensor:
-        return self.critic(self._critic_input(obs, privileged_obs)).squeeze(-1)
+        return self.critic(
+            self._critic_input(obs, privileged_obs, apply_priv_reg=apply_priv_reg)
+        ).squeeze(-1)
 
     def get_distribution_and_value(
         self,
         obs: torch.Tensor,
         privileged_obs: torch.Tensor | None = None,
+        *,
+        apply_priv_reg: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, Normal, torch.Tensor]:
         action_mean = self.actor(self._actor_input(obs, privileged_obs))
         clamped_logstd = torch.clamp(self.actor_logstd, -2.5, 0.5)
         action_std = torch.exp(clamped_logstd).expand_as(action_mean)
         probs = Normal(action_mean, action_std)
-        value = self.get_value(obs, privileged_obs)
+        value = self.get_value(obs, privileged_obs, apply_priv_reg=apply_priv_reg)
         return action_mean, action_std, probs, value
 
     def get_action_and_value(
@@ -417,6 +467,10 @@ class PPOConfig:
     init_log_std: float = -0.55
     use_privileged_critic: bool = False
     oracle_actor: bool = False
+    priv_warmup_stage: str = ""
+    priv_warmup_updates: int = 0
+    priv_static_noise_std: float = 0.0
+    priv_static_dropout: float = 0.0
     curriculum_stages: tuple[str, ...] = ("calm_easy", "calm_std")
     stage_dr_scales: tuple[float, ...] = ()
     promote_success_rate: float = 0.78
@@ -471,6 +525,18 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
         raise ValueError(f"ent_coef_end must be >= 0, got {cfg.ent_coef_end}.")
     if cfg.oracle_actor and not cfg.use_privileged_critic:
         raise ValueError("oracle_actor=True requires use_privileged_critic=True.")
+    if cfg.priv_warmup_stage and cfg.priv_warmup_stage not in cfg.curriculum_stages:
+        raise ValueError(
+            f"priv_warmup_stage '{cfg.priv_warmup_stage}' must be in curriculum_stages {cfg.curriculum_stages}."
+        )
+    if int(cfg.priv_warmup_updates) < 0:
+        raise ValueError(f"priv_warmup_updates must be >= 0, got {cfg.priv_warmup_updates}.")
+    if float(cfg.priv_static_noise_std) < 0.0:
+        raise ValueError(f"priv_static_noise_std must be >= 0, got {cfg.priv_static_noise_std}.")
+    if not (0.0 <= float(cfg.priv_static_dropout) < 1.0):
+        raise ValueError(
+            f"priv_static_dropout must be within [0.0, 1.0), got {cfg.priv_static_dropout}."
+        )
 
 
 def _full_checkpoint_payload(agent: ActorCritic, meta: dict[str, Any]) -> dict[str, Any]:
@@ -636,6 +702,11 @@ def train_ppo(
         obs_np, infos = envs.reset(seed=cfg.seed)
         priv_np = np.asarray(infos["privileged_obs"], dtype=np.float32)
         priv_dim = int(priv_np.shape[-1]) if cfg.use_privileged_critic else 0
+        try:
+            raw_static_slice = envs.get_attr("privileged_static_slice")[0]
+            priv_static_slice = (int(raw_static_slice[0]), int(raw_static_slice[1]))
+        except Exception:
+            priv_static_slice = (0, min(5, priv_dim))
 
         agent = ActorCritic(
             obs_dim=obs_dim,
@@ -649,6 +720,9 @@ def train_ppo(
             use_obs_norm=cfg.use_obs_norm,
             obs_norm_dim=env_single_obs_dim,
             oracle_actor=cfg.oracle_actor,
+            priv_static_slice=priv_static_slice,
+            priv_static_noise_std=cfg.priv_static_noise_std,
+            priv_static_dropout=cfg.priv_static_dropout,
         ).to(device)
         obs_rms = RunningMeanStd(shape=(env_single_obs_dim,)) if cfg.use_obs_norm else None
         return_rms = RunningMeanStd(shape=()) if cfg.normalize_returns else None
@@ -713,6 +787,12 @@ def train_ppo(
         global_step = 0
         t_start = time.perf_counter()
         final_stage_start_update: int | None = None
+        priv_warmup_stage_idx: int | None = (
+            cfg.curriculum_stages.index(cfg.priv_warmup_stage)
+            if (priv_dim > 0 and cfg.priv_warmup_stage)
+            else None
+        )
+        priv_warmup_start_update: int | None = None
 
         if verbose:
             mode_tag = (
@@ -761,6 +841,24 @@ def train_ppo(
                 ent_now = cfg.ent_coef + decay_progress * (cfg.ent_coef_end - cfg.ent_coef)
             else:
                 ent_now = cfg.ent_coef
+
+            if priv_warmup_stage_idx is not None:
+                if stage_idx < priv_warmup_stage_idx:
+                    priv_gate = 0.0
+                else:
+                    if priv_warmup_start_update is None:
+                        priv_warmup_start_update = update
+                    if cfg.priv_warmup_updates <= 0:
+                        priv_gate = 1.0
+                    else:
+                        priv_gate = min(
+                            1.0,
+                            float(update - priv_warmup_start_update + 1)
+                            / float(cfg.priv_warmup_updates),
+                        )
+            else:
+                priv_gate = 1.0
+            agent.set_priv_gate(priv_gate)
 
             # ---------- 1. 收集 Rollout 轨迹 ----------
             rollout_obs_frames: list[np.ndarray] = []
@@ -897,7 +995,7 @@ def train_ppo(
                     mb_n = len(mb_inds)
                     mb_priv = b_priv[mb_inds] if b_priv is not None else None
                     action_mean, _, probs, newvalue = agent.get_distribution_and_value(
-                        b_obs[mb_inds], mb_priv
+                        b_obs[mb_inds], mb_priv, apply_priv_reg=True
                     )
                     newlogprob = probs.log_prob(b_actions[mb_inds]).sum(dim=-1)
                     entropy = probs.entropy().sum(dim=-1)
@@ -1019,6 +1117,7 @@ def train_ppo(
             writer.add_scalar("charts/ent_coef", ent_now, global_step)
             writer.add_scalar("charts/action_std", cur_std, global_step)
             writer.add_scalar("charts/mean_out_frac", last_mean_out, global_step)
+            writer.add_scalar("charts/priv_gate", priv_gate, global_step)
 
             record = {
                 "update": update,
@@ -1026,6 +1125,7 @@ def train_ppo(
                 "stage": current_stage,
                 "stage_idx": stage_idx,
                 "dr_scale": cur_dr_scale,
+                "priv_gate": float(priv_gate),
                 "episodes": total_episodes,
                 "mean_return": mean_ret,
                 "success_rate": succ_rate,
@@ -1086,12 +1186,13 @@ def train_ppo(
                     _save_best_checkpoints(save_root, agent, meta)
 
             if verbose and (update == 1 or update % cfg.log_interval_updates == 0 or update == num_updates):
+                gate_info = f" | gate={priv_gate:.2f}" if priv_warmup_stage_idx is not None else ""
                 print(
                     f"[Upd {update:3d}/{num_updates} | step {global_step:7d} | {current_stage:13s}] "
                     f"ret={mean_ret:6.2f} | succ={succ_rate*100:5.1f}% | crash={crash_rate*100:4.1f}% | "
                     f"dist={mean_dist:4.2f}m | vloss={last_v_loss:5.3f}(mae={last_v_mae_raw:4.2f}) | "
                     f"ev={explained_var:5.2f} | std={cur_std:.2f} | kl={last_approx_kl:.4f}(ep={epochs_run}) | "
-                    f"lr={lr_now:.1e} | sps={sps}",
+                    f"lr={lr_now:.1e}{gate_info} | sps={sps}",
                     flush=True,
                 )
 

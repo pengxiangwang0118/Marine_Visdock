@@ -387,3 +387,63 @@ def test_v6_p0_sym_priv12_oracle_and_decoupling_gates(tmp_path: Path) -> None:
     assert rep["decoupled_checks"]["p0_priv12"]["zero_privileged_verified"] is True
     assert rep["decoupled_checks"]["p0_oracle"]["zero_privileged_verified"] is False
     assert rep["total_episodes"] == 2
+
+
+def test_ppo_stage1_priv_gate_and_static_reg_smoke(tmp_path: Path) -> None:
+    """阶段 1 门控与静态底牌防背学号正则校验：前置阶段 gate=0，目标阶段线性放大到 1，导出仍严格零特权。"""
+    with pytest.raises(ValueError):
+        PPOConfig(curriculum_stages=("calm_easy", "wave_mild"), priv_warmup_stage="wave_moderate")
+    with pytest.raises(ValueError):
+        PPOConfig(priv_warmup_updates=-1)
+    with pytest.raises(ValueError):
+        PPOConfig(priv_static_noise_std=-0.1)
+    with pytest.raises(ValueError):
+        PPOConfig(priv_static_dropout=1.0)
+
+    save_dir = tmp_path / "stage1_gate"
+    cfg = PPOConfig(
+        exp_name="smoke_stage1_gate",
+        seed=55,
+        device="cpu",
+        total_timesteps=512,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=2,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        use_privileged_critic=True,
+        priv_warmup_stage="wave_moderate",
+        priv_warmup_updates=2,
+        priv_static_noise_std=0.05,
+        priv_static_dropout=0.15,
+        curriculum_stages=("calm_easy", "wave_mild", "wave_moderate"),
+        stage_dr_scales=(0.5, 0.75, 1.0),
+        promote_success_rate=0.0,
+        promote_min_episodes=1,
+        save_dir=str(save_dir),
+    )
+
+    def _factory(rank: int, stage: str) -> USVBerthingEnv:
+        del rank
+        return USVBerthingEnv(
+            curriculum_stage=stage,
+            history_len=4,
+            domain_randomization=True,
+            sensor_noise=True,
+            max_episode_steps=20,
+        )
+
+    summary = train_ppo(_factory, cfg, use_async_vec=False, verbose=False)
+    hist = summary["history"]
+    assert len(hist) == 4
+    # U1(calm_easy)=0.0, U2(wave_mild)=0.0, U3(wave_moderate)=0.5, U4(wave_moderate)=1.0
+    assert hist[0]["stage"] == "calm_easy" and hist[0]["priv_gate"] == pytest.approx(0.0)
+    assert hist[1]["stage"] == "wave_mild" and hist[1]["priv_gate"] == pytest.approx(0.0)
+    assert hist[2]["stage"] == "wave_moderate" and hist[2]["priv_gate"] == pytest.approx(0.5)
+    assert hist[3]["stage"] == "wave_moderate" and hist[3]["priv_gate"] == pytest.approx(1.0)
+
+    info = resolve_actor_obs_config(save_dir / "last_actor.pt")
+    assert info["format"] == ACTOR_ONLY_FORMAT
+    assert info["zero_privileged_verified"] is True
+    assert info["obs_dim"] == 17 * 4

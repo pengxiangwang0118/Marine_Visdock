@@ -70,6 +70,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sensor-noise", action="store_true")
     p.add_argument("--privileged-critic", action="store_true")
     p.add_argument("--oracle-actor", action="store_true", help="内部上界探针：Actor 与 Critic 均读取 12D 特权真值（不可部署）")
+    p.add_argument("--priv-warmup-stage", type=str, default="", help="可选：进入该课程阶段前对 Critic 屏蔽特权通道，进入后平滑放开")
+    p.add_argument("--priv-warmup-updates", type=int, default=0, help="可选：进入 priv-warmup-stage 后从 0 线性放开到 1 的更新轮数")
+    p.add_argument("--priv-static-noise-std", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌注入的高斯抖动标准差")
+    p.add_argument("--priv-static-dropout", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌的随机通道遮罩比例")
     p.add_argument("--sync-vec", action="store_true")
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--min-lr", type=float, default=3e-5)
@@ -138,6 +142,10 @@ def main() -> None:
         update_epochs=args.update_epochs,
         use_privileged_critic=args.privileged_critic or args.oracle_actor,
         oracle_actor=args.oracle_actor,
+        priv_warmup_stage=args.priv_warmup_stage.strip(),
+        priv_warmup_updates=args.priv_warmup_updates,
+        priv_static_noise_std=args.priv_static_noise_std,
+        priv_static_dropout=args.priv_static_dropout,
         curriculum_stages=stages,
         stage_dr_scales=stage_dr_scales,
         promote_success_rate=args.promote_sr,
@@ -190,6 +198,10 @@ def main() -> None:
             "val_min_progress": float(args.val_min_progress),
             "val_seed_base": int(val_seed_base),
             "env_cfg": args.env_cfg if args.env_cfg else "configs/berthing_env.yaml",
+            "priv_warmup_stage": args.priv_warmup_stage.strip() or None,
+            "priv_warmup_updates": int(args.priv_warmup_updates),
+            "priv_static_noise_std": float(args.priv_static_noise_std),
+            "priv_static_dropout": float(args.priv_static_dropout),
         },
     )
 
