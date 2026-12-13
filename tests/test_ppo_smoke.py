@@ -988,3 +988,66 @@ def test_ppo_stage4_explicit_obs_estimator_and_zero_priv_deploy_smoke(tmp_path: 
     assert rep["decoupled_checks"]["exp_est"]["zero_privileged_verified"] is True
     assert rep["decoupled_checks"]["exp_est"]["explicit_est_dim"] == 6
     assert np.isfinite(rep["metrics"]["exp_est"]["mod_mini"]["episodes"][0]["return"])
+
+
+def test_ppo_stage4_pure9_and_aux_cosine_decay_smoke(tmp_path: Path) -> None:
+    """验证 pure9 9维目标（pure6 + 去噪速度 u,v,r）与 implicit 辅助余弦退火调度。"""
+    # 1. 非法配置快速失败校验
+    with pytest.raises(ValueError, match="aux_decay_end_scale"):
+        PPOConfig(aux_decay_end_scale=-0.1)
+    with pytest.raises(ValueError, match="aux_decay_end_scale"):
+        PPOConfig(
+            use_privileged_critic=True,
+            aux_mode="explicit",
+            aux_est_coef=1.0,
+            aux_decay_end_scale=0.15,
+        )
+
+    # 2. pure9 + 同步门控 + 末期余弦退火端到端训练与零特权导出验证
+    run_dir = tmp_path / "stage4_pure9_decay"
+    cfg = PPOConfig(
+        exp_name="smoke_stage4_pure9_decay",
+        seed=89,
+        device="cpu",
+        total_timesteps=768,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=2,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="residual",
+        use_privileged_critic=True,
+        priv_warmup_stage="wave_moderate",
+        priv_warmup_updates=1,
+        aux_est_coef=0.05,
+        aux_mode="implicit",
+        aux_sync_priv_gate=True,
+        aux_decay_end_scale=0.15,
+        lr_decay_after_final_stage=True,
+        curriculum_stages=("calm_easy", "wave_moderate"),
+        stage_dr_scales=(0.5, 1.0),
+        promote_success_rate=0.0,
+        promote_min_episodes=1,
+        save_dir=str(run_dir),
+    )
+    summary = train_ppo(_AsyncSmokeFactory("v2", "pure9"), cfg, use_async_vec=True, verbose=False)
+    hist = summary["history"]
+    assert len(hist) == 6
+    expected_pure9 = {
+        "cur_x_b", "cur_y_b", "mass_off", "thrust_gain",
+        "true_thrust_l", "true_thrust_r", "true_u", "true_v", "true_r",
+    }
+    assert set(hist[-1]["aux_mae_by_dim"].keys()) == expected_pure9
+    # 静水首轮门控为 0；进最终阶段后先达 1.0，随后余弦单调衰减，末轮收敛至 0.15
+    assert hist[0]["aux_scale"] == pytest.approx(0.0, abs=1e-9)
+    final_stage_scales = [h["aux_scale"] for h in hist if h["stage"] == "wave_moderate"]
+    assert len(final_stage_scales) >= 2
+    assert final_stage_scales[0] == pytest.approx(1.0, abs=1e-6)
+    assert final_stage_scales[-1] == pytest.approx(0.15, abs=1e-6)
+    assert all(a >= b - 1e-9 for a, b in zip(final_stage_scales, final_stage_scales[1:]))
+
+    info = resolve_actor_obs_config(run_dir / "last_actor.pt", allow_oracle=False)
+    assert info["format"] == ACTOR_ONLY_FORMAT
+    assert info["zero_privileged_verified"] is True
+    assert info["explicit_est_dim"] == 0

@@ -783,6 +783,7 @@ class PPOConfig:
     aux_est_warmup_stage: str = ""
     aux_est_warmup_scale: float = 0.25
     aux_sync_priv_gate: bool = False
+    aux_decay_end_scale: float = 1.0
     curriculum_stages: tuple[str, ...] = ("calm_easy", "calm_std")
     stage_dr_scales: tuple[float, ...] = ()
     promote_success_rate: float = 0.78
@@ -863,13 +864,18 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
         raise ValueError(
             f"aux_est_warmup_scale must be within [0.0, 1.0], got {cfg.aux_est_warmup_scale}."
         )
+    if not (0.0 <= float(cfg.aux_decay_end_scale) <= 1.0):
+        raise ValueError(
+            f"aux_decay_end_scale must be within [0.0, 1.0], got {cfg.aux_decay_end_scale}."
+        )
     if str(cfg.aux_mode).lower().strip() == "explicit":
         if float(cfg.aux_est_coef) <= 0.0:
             raise ValueError("aux_mode='explicit' requires aux_est_coef > 0.")
-        if cfg.aux_sync_priv_gate or cfg.aux_est_warmup_stage:
+        if cfg.aux_sync_priv_gate or cfg.aux_est_warmup_stage or float(cfg.aux_decay_end_scale) < 1.0:
             raise ValueError(
                 "aux_mode='explicit' trains an isolated obs-only estimator from update 1 "
-                "(no grad into policy); do not combine with aux_sync_priv_gate or aux_est_warmup_stage."
+                "(no grad into policy); do not combine with aux_sync_priv_gate, aux_est_warmup_stage, "
+                "or aux_decay_end_scale < 1.0."
             )
     if cfg.aux_sync_priv_gate:
         if float(cfg.aux_est_coef) <= 0.0:
@@ -1222,10 +1228,15 @@ def train_ppo(
                 else ("priv_critic" if cfg.use_privileged_critic else "sym")
             )
             aux_sync_suffix = ",sync" if cfg.aux_sync_priv_gate else ""
+            aux_decay_suffix = (
+                f",cos->{cfg.aux_decay_end_scale:g}"
+                if float(cfg.aux_decay_end_scale) < 1.0
+                else ""
+            )
             if agent.actor.obs_estimator is not None:
                 aux_tag = f" exp_est({len(aux_target_indices)}d/{env_aux_target_mode},lrx={cfg.est_lr_ratio:g})"
             elif agent.aux_head is not None:
-                aux_tag = f" aux={cfg.aux_est_coef:g}({len(aux_target_indices)}d/{env_aux_target_mode}{aux_sync_suffix})"
+                aux_tag = f" aux={cfg.aux_est_coef:g}({len(aux_target_indices)}d/{env_aux_target_mode}{aux_sync_suffix}{aux_decay_suffix})"
             else:
                 aux_tag = ""
             print(
@@ -1304,6 +1315,11 @@ def train_ppo(
                 aux_scale = float(cfg.aux_est_warmup_scale)
             else:
                 aux_scale = 1.0
+
+            if agent.aux_head is not None and float(cfg.aux_decay_end_scale) < 1.0 and decay_progress > 0.0:
+                aux_end = float(cfg.aux_decay_end_scale)
+                aux_cos = aux_end + (1.0 - aux_end) * 0.5 * (1.0 + float(np.cos(np.pi * decay_progress)))
+                aux_scale *= aux_cos
 
             # ---------- 1. 收集 Rollout 轨迹 ----------
             rollout_obs_frames: list[np.ndarray] = []

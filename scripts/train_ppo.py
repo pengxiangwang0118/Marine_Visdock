@@ -110,6 +110,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="可选：令辅助物理估计头权重倍率与 Critic priv_gate 完全同步（静水/微浪为 0，进中浪后平滑线性爬坡到 1）",
     )
+    p.add_argument(
+        "--aux-decay-end-scale",
+        type=float,
+        default=1.0,
+        help="可选：implicit 辅助损失在最终阶段随训练进度平滑余弦退火的终值倍率（1.0 不退火，如 0.15 表示末期退火至 15%）",
+    )
     p.add_argument("--sync-vec", action="store_true")
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--min-lr", type=float, default=3e-5)
@@ -195,6 +201,7 @@ def main() -> None:
         aux_est_warmup_stage=args.aux_est_warmup_stage.strip(),
         aux_est_warmup_scale=args.aux_est_warmup_scale,
         aux_sync_priv_gate=args.aux_sync_priv_gate,
+        aux_decay_end_scale=args.aux_decay_end_scale,
         curriculum_stages=stages,
         stage_dr_scales=stage_dr_scales,
         promote_success_rate=args.promote_sr,
@@ -265,6 +272,7 @@ def main() -> None:
             ),
             "aux_est_warmup_scale": float(args.aux_est_warmup_scale),
             "aux_sync_priv_gate": bool(args.aux_sync_priv_gate),
+            "aux_decay_end_scale": float(args.aux_decay_end_scale),
         },
     )
 
