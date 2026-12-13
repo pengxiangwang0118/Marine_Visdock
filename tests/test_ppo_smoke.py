@@ -392,6 +392,9 @@ def test_v6_p0_sym_priv12_oracle_and_decoupling_gates(tmp_path: Path) -> None:
 class _AsyncSmokeFactory:
     """顶层可序列化环境工厂，确保 Windows AsyncVectorEnv spawn 路径也被单测覆盖。"""
 
+    def __init__(self, privileged_obs_mode: str = "v1") -> None:
+        self.privileged_obs_mode = privileged_obs_mode
+
     def __call__(self, rank: int, stage: str) -> USVBerthingEnv:
         del rank
         return USVBerthingEnv(
@@ -400,6 +403,7 @@ class _AsyncSmokeFactory:
             domain_randomization=True,
             sensor_noise=True,
             max_episode_steps=20,
+            privileged_obs_mode=self.privileged_obs_mode,
         )
 
 
@@ -451,3 +455,111 @@ def test_ppo_stage1_priv_gate_and_static_reg_smoke(tmp_path: Path) -> None:
     assert info["format"] == ACTOR_ONLY_FORMAT
     assert info["zero_privileged_verified"] is True
     assert info["obs_dim"] == 17 * 4
+
+
+def test_ppo_stage2_priv_v2_dual_critic_and_oracle_smoke(tmp_path: Path) -> None:
+    """阶段 2 核验：35D v2 底牌 + 双路融合 Critic + AsyncVectorEnv 门控闭环 + v2 Oracle 上界探针。"""
+    with pytest.raises(ValueError):
+        PPOConfig(critic_arch="dual", use_privileged_critic=False)
+    with pytest.raises(ValueError):
+        PPOConfig(critic_arch="bad_arch", use_privileged_critic=True)
+
+    # 1. Dual-Branch Critic + v2 (35D) + staged priv_gate via real AsyncVectorEnv
+    dual_dir = tmp_path / "stage2_dual"
+    cfg_dual = PPOConfig(
+        exp_name="smoke_stage2_dual",
+        seed=61,
+        device="cpu",
+        total_timesteps=512,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=2,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="dual",
+        use_privileged_critic=True,
+        priv_warmup_stage="wave_moderate",
+        priv_warmup_updates=2,
+        curriculum_stages=("calm_easy", "wave_mild", "wave_moderate"),
+        stage_dr_scales=(0.5, 0.75, 1.0),
+        promote_success_rate=0.0,
+        promote_min_episodes=1,
+        save_dir=str(dual_dir),
+    )
+    sum_dual = train_ppo(_AsyncSmokeFactory("v2"), cfg_dual, use_async_vec=True, verbose=False)
+    hist = sum_dual["history"]
+    assert hist[0]["priv_gate"] == pytest.approx(0.0)
+    assert hist[2]["priv_gate"] == pytest.approx(0.5)
+    assert hist[3]["priv_gate"] == pytest.approx(1.0)
+    assert all(np.isfinite(h["v_loss"]) for h in hist)
+
+    full_ckpt = torch.load(dual_dir / "last_full.pt", map_location="cpu", weights_only=False)
+    assert full_ckpt["privileged_dim"] == 35
+    assert full_ckpt["critic_arch"] == "dual"
+    assert any(k.startswith("critic.priv_encoder.") for k in full_ckpt["model_state_dict"])
+
+    info_dual = resolve_actor_obs_config(dual_dir / "last_actor.pt")
+    assert info_dual["format"] == ACTOR_ONLY_FORMAT
+    assert info_dual["zero_privileged_verified"] is True
+    assert info_dual["obs_dim"] == 17 * 4
+    assert info_dual["privileged_obs_mode"] == "v2"
+
+    # 2. v2 Oracle probe (17*4 + 35 = 103D) + benchmark end-to-end compatibility
+    oracle_dir = tmp_path / "stage2_oracle_v2"
+    cfg_or = PPOConfig(
+        exp_name="smoke_stage2_oracle_v2",
+        seed=62,
+        device="cpu",
+        total_timesteps=256,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=1,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        use_privileged_critic=True,
+        oracle_actor=True,
+        curriculum_stages=("wave_moderate",),
+        save_dir=str(oracle_dir),
+    )
+    train_ppo(_AsyncSmokeFactory("v2"), cfg_or, use_async_vec=False, verbose=False)
+    or_path = oracle_dir / "last_actor.pt"
+    with pytest.raises(RuntimeError):
+        resolve_actor_obs_config(or_path, allow_oracle=False)
+    info_or = resolve_actor_obs_config(or_path, allow_oracle=True)
+    assert info_or["format"] == ORACLE_TEACHER_FORMAT
+    assert info_or["oracle_priv_dim"] == 35
+    assert info_or["obs_dim"] == 17 * 4 + 35
+    assert info_or["privileged_obs_mode"] == "v2"
+
+    rep = run_module4_benchmark(
+        methods=(
+            MethodSpec(
+                key="or_v2",
+                label="or_v2",
+                short="or_v2",
+                kind="rl",
+                actor_path=str(or_path),
+                allow_oracle=True,
+            ),
+        ),
+        scenarios=(
+            ScenarioSpec(
+                key="mod_mini",
+                label="mod",
+                short="mod",
+                stage="wave_moderate",
+                sea_state="moderate",
+                domain_rand=True,
+                sensor_noise=True,
+                is_ood=False,
+                seed_offset=46000,
+            ),
+        ),
+        n_episodes=1,
+        max_workers=1,
+        verbose=False,
+    )
+    assert rep["total_episodes"] == 1
+    assert np.isfinite(rep["metrics"]["or_v2"]["mod_mini"]["episodes"][0]["return"])

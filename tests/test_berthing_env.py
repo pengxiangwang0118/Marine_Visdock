@@ -9,6 +9,7 @@ from gymnasium.utils.env_checker import check_env
 from marine_visdock.envs import (
     MULTISCALE_HISTORY_LAGS,
     PRIVILEGED_OBS_DIM,
+    PRIVILEGED_OBS_V2_DIM,
     SINGLE_OBS_DIM,
     USVBerthingEnv,
 )
@@ -405,3 +406,97 @@ def test_v6_p0_reward_invariants_fender_cap_and_centering() -> None:
         assert min_step_r >= -12.0, f"Single-step fender penalty uncapped: {min_step_r:.2f}"
     finally:
         env.close()
+
+
+def test_privileged_obs_v2_body_frame_continuity_and_completeness() -> None:
+    """阶段 2 核验：35D v2 特权底牌无噪真实状态、完整 9D DR 零中心化、船体系旋转正确、静水->微浪连续无跳变。"""
+    with pytest.raises(ValueError):
+        USVBerthingEnv(privileged_obs_mode="v99")
+
+    env_calm = USVBerthingEnv(
+        curriculum_stage="calm_easy",
+        domain_randomization=False,
+        sensor_noise=True,
+        privileged_obs_mode="v2",
+    )
+    env_wave = USVBerthingEnv(
+        curriculum_stage="wave_moderate",
+        domain_randomization=True,
+        sensor_noise=True,
+        privileged_obs_mode="v2",
+    )
+    try:
+        assert PRIVILEGED_OBS_V2_DIM == 35
+        assert env_calm.privileged_obs_dim == 35
+        assert env_calm.privileged_static_slice == (18, 27)
+        assert len(env_calm.aux_target_indices) == 6
+
+        obs_c, info_c = env_calm.reset(
+            seed=10,
+            options={"init_pos": (-3.0, 0.5, 0.0), "init_yaw": 0.0, "init_vel_body": np.zeros(6)},
+        )
+        p_c = info_c["privileged_obs"]
+        assert p_c.shape == (35,)
+        assert np.all(np.isfinite(p_c))
+        # 标称船体（无 DR）9D 静态参数 [18:27] 与静水海况 [27:33] 严格为 0
+        assert np.allclose(p_c[18:27], 0.0, atol=1e-6)
+        assert np.allclose(p_c[27:33], 0.0, atol=1e-6)
+        # 常规观测有传感器噪声，而 v2 [0:15] 精确反映真实位姿 x=-3.0, y=0.5
+        assert p_c[0] == pytest.approx(-0.30, abs=1e-5)
+        assert p_c[1] == pytest.approx(0.05, abs=1e-5)
+        assert not np.allclose(obs_c[:15], p_c[:15])
+
+        # 验证船体系旋转：世界向东 (+X) 强海流 0.5 m/s 与东向波浪 (beta=0)，船头朝北 (yaw=+pi/2) 时
+        # 在船体 FLU 系下应投影到右舷 (-Y_body)，即 v_cx_b=0, v_cy_b=-1.0，浪向 cos(0-pi/2)=0, sin(0-pi/2)=-1
+        _, info_rot = env_wave.reset(
+            seed=20,
+            options={
+                "init_pos": (-4.0, 0.0, 0.0),
+                "init_yaw": float(np.pi / 2.0),
+                "init_vel_body": np.zeros(6),
+                "wave_overrides": {
+                    "hs_m": 0.25,
+                    "tp_s": 3.0,
+                    "wave_dir_deg": 0.0,
+                    "current_speed_mps": 0.50,
+                    "current_dir_deg": 0.0,
+                },
+            },
+        )
+        p_rot = info_rot["privileged_obs"]
+        assert p_rot[27] == pytest.approx(0.0, abs=1e-5)
+        assert p_rot[28] == pytest.approx(-1.0, abs=1e-5)
+        assert p_rot[29] == pytest.approx(0.5, abs=1e-5)  # Hs / 0.5
+        assert p_rot[30] == pytest.approx(0.0, abs=1e-5)
+        assert p_rot[31] == pytest.approx(-0.5, abs=1e-5)  # Hs/0.5 * sin(-pi/2)
+        assert p_rot[32] == pytest.approx(0.0, abs=1e-5)  # Tp=3.0 -> 0
+
+        # 验证静水->极微浪连续性（Hs=0.005 m 时浪向幅值加权接近 0，无 ±1.0 跳变）
+        _, info_tiny = env_wave.reset(
+            seed=21,
+            options={
+                "wave_overrides": {
+                    "hs_m": 0.005,
+                    "tp_s": 4.5,
+                    "wave_dir_deg": 135.0,
+                    "current_speed_mps": 0.0,
+                    "current_dir_deg": 0.0,
+                },
+            },
+        )
+        assert np.max(np.abs(info_tiny["privileged_obs"][27:33])) <= 0.02
+
+        # 验证 hold_steps / step_count 任务进度更新与 DR 参数非零覆盖
+        _, info_hold0 = env_calm.reset(
+            seed=30,
+            options={"init_pos": (0.0, 0.0, 0.0), "init_yaw": 0.0, "init_vel_body": np.zeros(6)},
+        )
+        assert info_hold0["privileged_obs"][15] == pytest.approx(0.0)
+        assert info_hold0["privileged_obs"][16] == pytest.approx(0.0)
+        _, _, _, _, info_hold1 = env_calm.step(np.zeros(2, dtype=np.float32))
+        assert info_hold1["privileged_obs"][15] == pytest.approx(1.0 / env_calm.hold_steps_required)
+        assert info_hold1["privileged_obs"][16] == pytest.approx(1.0 / env_calm.max_episode_steps)
+        assert np.any(np.abs(p_rot[18:27]) > 1e-3)
+    finally:
+        env_calm.close()
+        env_wave.close()

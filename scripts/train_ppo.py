@@ -18,6 +18,7 @@ class BerthingEnvFactory:
         sensor_noise: bool = False,
         sea_state: str | None = None,
         env_cfg_path: str | None = None,
+        privileged_obs_mode: str = "v1",
     ) -> None:
         self.history_len = int(history_len)
         self.history_lags = tuple(int(x) for x in history_lags) if history_lags is not None else None
@@ -25,6 +26,7 @@ class BerthingEnvFactory:
         self.sensor_noise = bool(sensor_noise)
         self.sea_state = sea_state
         self.env_cfg_path = env_cfg_path
+        self.privileged_obs_mode = str(privileged_obs_mode)
 
     def __call__(self, rank: int, stage: str) -> USVBerthingEnv:
         del rank
@@ -36,6 +38,7 @@ class BerthingEnvFactory:
             history_lags=self.history_lags,
             domain_randomization=self.domain_rand,
             sensor_noise=self.sensor_noise,
+            privileged_obs_mode=self.privileged_obs_mode,
         )
 
 
@@ -69,7 +72,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--stage-dr-scales", type=str, default="", help="可选：与 --stages 一一对应的 DR 强度列表，如 0.25,0.55,0.85,1.0")
     p.add_argument("--sensor-noise", action="store_true")
     p.add_argument("--privileged-critic", action="store_true")
-    p.add_argument("--oracle-actor", action="store_true", help="内部上界探针：Actor 与 Critic 均读取 12D 特权真值（不可部署）")
+    p.add_argument(
+        "--privileged-obs-mode",
+        type=str,
+        default="v1",
+        choices=("v1", "v2"),
+        help="特权底牌版本：v1=旧12D，v2=重构35D船体系无跳变纯净真值",
+    )
+    p.add_argument("--oracle-actor", action="store_true", help="内部上界探针：Actor 与 Critic 均读取特权真值（不可部署）")
     p.add_argument("--priv-warmup-stage", type=str, default="", help="可选：进入该课程阶段前对 Critic 屏蔽特权通道，进入后平滑放开")
     p.add_argument("--priv-warmup-updates", type=int, default=0, help="可选：进入 priv-warmup-stage 后从 0 线性放开到 1 的更新轮数")
     p.add_argument("--priv-static-noise-std", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌注入的高斯抖动标准差")
@@ -86,6 +96,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--action-mean-bound-coef", type=float, default=0.0, help="轻量动作均值超 [-1,1] 二次正则系数")
     p.add_argument("--hidden-dims", type=str, default="256,256")
     p.add_argument("--critic-hidden-dims", type=str, default="", help="可选：独立 Critic 隐层宽度，如 512,256,128")
+    p.add_argument(
+        "--critic-arch",
+        type=str,
+        default="concat",
+        choices=("concat", "dual"),
+        help="Critic 结构：concat=直接拼接，dual=观测与特权双路独立编码后融合",
+    )
     p.add_argument("--activation", type=str, default="tanh", choices=("tanh", "silu", "elu"))
     p.add_argument("--layer-norm", action="store_true")
     p.add_argument("--obs-norm", action="store_true")
@@ -164,6 +181,7 @@ def main() -> None:
         action_mean_bound_coef=args.action_mean_bound_coef,
         hidden_dims=hidden_dims,
         critic_hidden_dims=critic_hidden_dims,
+        critic_arch=args.critic_arch,
         activation=args.activation,
         use_layer_norm=args.layer_norm,
         use_obs_norm=args.obs_norm,
@@ -202,6 +220,8 @@ def main() -> None:
             "priv_warmup_updates": int(args.priv_warmup_updates),
             "priv_static_noise_std": float(args.priv_static_noise_std),
             "priv_static_dropout": float(args.priv_static_dropout),
+            "privileged_obs_mode": args.privileged_obs_mode,
+            "critic_arch": args.critic_arch,
         },
     )
 
@@ -212,6 +232,7 @@ def main() -> None:
         sensor_noise=args.sensor_noise,
         sea_state=args.sea_state if args.sea_state else None,
         env_cfg_path=args.env_cfg if args.env_cfg else None,
+        privileged_obs_mode=args.privileged_obs_mode,
     )
 
     summary = train_ppo(factory, cfg, use_async_vec=not args.sync_vec, verbose=True)

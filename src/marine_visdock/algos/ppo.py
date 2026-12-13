@@ -116,6 +116,77 @@ def _build_mlp(
     return nn.Sequential(*layers)
 
 
+def _build_encoder(
+    in_dim: int,
+    layer_dims: tuple[int, ...],
+    activation: str = "tanh",
+    use_layer_norm: bool = False,
+) -> nn.Sequential:
+    layers: list[nn.Module] = []
+    prev = in_dim
+    for h in layer_dims:
+        layers.append(layer_init(nn.Linear(prev, h), std=float(np.sqrt(2.0))))
+        if use_layer_norm:
+            layers.append(nn.LayerNorm(h))
+        layers.append(_make_activation(activation))
+        prev = h
+    return nn.Sequential(*layers)
+
+
+class DualBranchCritic(nn.Module):
+    """双路融合 Critic：常规观测与特权底牌独立提取表征后再融合打分，门控为 0 时特权分支严格零注入。"""
+
+    def __init__(
+        self,
+        obs_dim: int,
+        privileged_dim: int,
+        critic_hidden_dims: tuple[int, ...] = (512, 256, 128),
+        activation: str = "tanh",
+        use_layer_norm: bool = False,
+    ) -> None:
+        super().__init__()
+        h_first = int(critic_hidden_dims[0]) if critic_hidden_dims else 256
+        h_last = int(critic_hidden_dims[-1]) if critic_hidden_dims else 128
+        obs_h1 = min(256, max(32, h_first))
+        obs_out = min(128, max(32, h_last))
+        priv_h1 = min(128, max(32, h_first // 4))
+        priv_out = min(64, max(16, obs_out // 2))
+        fusion_dims = (
+            tuple(int(h) for h in critic_hidden_dims[1:])
+            if len(critic_hidden_dims) >= 2
+            else (obs_out,)
+        )
+
+        self.obs_out_dim = obs_out
+        self.priv_out_dim = priv_out
+        self.obs_encoder = _build_encoder(
+            obs_dim, (obs_h1, obs_out), activation=activation, use_layer_norm=use_layer_norm
+        )
+        self.priv_encoder = _build_encoder(
+            privileged_dim, (priv_h1, priv_out), activation=activation, use_layer_norm=use_layer_norm
+        )
+        self.fusion_head = _build_mlp(
+            obs_out + priv_out,
+            fusion_dims,
+            1,
+            out_std=1.0,
+            activation=activation,
+            use_layer_norm=use_layer_norm,
+        )
+
+    def forward(
+        self, obs: torch.Tensor, priv: torch.Tensor, *, priv_gate: float = 1.0
+    ) -> torch.Tensor:
+        obs_feat = self.obs_encoder(obs)
+        if priv_gate <= 0.0:
+            priv_feat = obs_feat.new_zeros((obs_feat.shape[0], self.priv_out_dim))
+        else:
+            priv_feat = self.priv_encoder(priv)
+            if priv_gate < 1.0:
+                priv_feat = priv_feat * float(priv_gate)
+        return self.fusion_head(torch.cat([obs_feat, priv_feat], dim=-1))
+
+
 class StandaloneActor(nn.Module):
     """部署态独立 Actor 策略网络：不含任何 Critic 与特权通道，仅依赖常规传感器观测。"""
 
@@ -210,6 +281,7 @@ class ActorCritic(nn.Module):
         init_log_std: float = -0.55,
         *,
         critic_hidden_dims: tuple[int, ...] | None = None,
+        critic_arch: str = "concat",
         activation: str = "tanh",
         use_layer_norm: bool = False,
         use_obs_norm: bool = False,
@@ -229,6 +301,11 @@ class ActorCritic(nn.Module):
             if critic_hidden_dims is not None
             else self.hidden_dims
         )
+        self.critic_arch = str(critic_arch).lower().strip()
+        if self.critic_arch not in ("concat", "dual"):
+            raise ValueError(f"Unsupported critic_arch '{critic_arch}'. Choose from ('concat', 'dual').")
+        if self.critic_arch == "dual" and self.privileged_dim <= 0:
+            raise ValueError("critic_arch='dual' requires privileged_dim > 0.")
         self.activation = str(activation).lower()
         self.use_layer_norm = bool(use_layer_norm)
         self.use_obs_norm = bool(use_obs_norm)
@@ -256,15 +333,24 @@ class ActorCritic(nn.Module):
         self.actor_logstd = nn.Parameter(
             torch.full((1, self.act_dim), float(init_log_std), dtype=torch.float32)
         )
-        critic_in_dim = self.obs_dim + self.privileged_dim
-        self.critic = _build_mlp(
-            critic_in_dim,
-            self.critic_hidden_dims,
-            1,
-            out_std=1.0,
-            activation=self.activation,
-            use_layer_norm=self.use_layer_norm,
-        )
+        if self.critic_arch == "dual":
+            self.critic: nn.Module = DualBranchCritic(
+                obs_dim=self.obs_dim,
+                privileged_dim=self.privileged_dim,
+                critic_hidden_dims=self.critic_hidden_dims,
+                activation=self.activation,
+                use_layer_norm=self.use_layer_norm,
+            )
+        else:
+            critic_in_dim = self.obs_dim + self.privileged_dim
+            self.critic = _build_mlp(
+                critic_in_dim,
+                self.critic_hidden_dims,
+                1,
+                out_std=1.0,
+                activation=self.activation,
+                use_layer_norm=self.use_layer_norm,
+            )
 
     def _actor_input(
         self, obs: torch.Tensor, privileged_obs: torch.Tensor | None = None
@@ -279,11 +365,9 @@ class ActorCritic(nn.Module):
         """设置 Critic 特权通道门控系数 gate ∈ [0, 1]（0 表示完全屏蔽特权底牌）。"""
         self._priv_gate = float(np.clip(gate, 0.0, 1.0))
 
-    def _transform_critic_priv(
+    def _regularize_critic_priv(
         self, privileged_obs: torch.Tensor, *, apply_priv_reg: bool = False
     ) -> torch.Tensor:
-        if self._priv_gate <= 0.0:
-            return torch.zeros_like(privileged_obs)
         p = privileged_obs
         s0, s1 = self.priv_static_slice
         if (
@@ -300,6 +384,14 @@ class ActorCritic(nn.Module):
                 mask = (torch.rand_like(static_part) < keep_prob).to(static_part.dtype) / keep_prob
                 static_part = static_part * mask
             p[..., s0:s1] = static_part
+        return p
+
+    def _transform_critic_priv(
+        self, privileged_obs: torch.Tensor, *, apply_priv_reg: bool = False
+    ) -> torch.Tensor:
+        if self._priv_gate <= 0.0:
+            return torch.zeros_like(privileged_obs)
+        p = self._regularize_critic_priv(privileged_obs, apply_priv_reg=apply_priv_reg)
         if self._priv_gate < 1.0:
             p = p * self._priv_gate
         return p
@@ -326,6 +418,16 @@ class ActorCritic(nn.Module):
         *,
         apply_priv_reg: bool = False,
     ) -> torch.Tensor:
+        if self.critic_arch == "dual":
+            if privileged_obs is None:
+                raise ValueError("DualBranchCritic requires privileged_obs when privileged_dim > 0.")
+            norm_obs = self.actor.normalize_regular_obs(obs)
+            priv_reg = (
+                self._regularize_critic_priv(privileged_obs, apply_priv_reg=apply_priv_reg)
+                if self._priv_gate > 0.0
+                else privileged_obs
+            )
+            return self.critic(norm_obs, priv_reg, priv_gate=self._priv_gate).squeeze(-1)
         return self.critic(
             self._critic_input(obs, privileged_obs, apply_priv_reg=apply_priv_reg)
         ).squeeze(-1)
@@ -461,6 +563,7 @@ class PPOConfig:
     action_mean_bound_coef: float = 0.0
     hidden_dims: tuple[int, ...] = (256, 256)
     critic_hidden_dims: tuple[int, ...] | None = None
+    critic_arch: str = "concat"
     activation: str = "tanh"
     use_layer_norm: bool = False
     use_obs_norm: bool = False
@@ -513,6 +616,10 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
         raise ValueError(f"val_min_progress must be within [0.0, 1.0], got {cfg.val_min_progress}.")
     if str(cfg.activation).lower() not in ("tanh", "silu", "elu"):
         raise ValueError(f"Unsupported activation '{cfg.activation}'.")
+    if str(cfg.critic_arch).lower() not in ("concat", "dual"):
+        raise ValueError(f"Unsupported critic_arch '{cfg.critic_arch}'.")
+    if str(cfg.critic_arch).lower() == "dual" and not cfg.use_privileged_critic:
+        raise ValueError("critic_arch='dual' requires use_privileged_critic=True.")
     if float(cfg.critic_lr_ratio) <= 0.0:
         raise ValueError(f"critic_lr_ratio must be > 0, got {cfg.critic_lr_ratio}.")
     if float(cfg.huber_beta) <= 0.0:
@@ -547,6 +654,7 @@ def _full_checkpoint_payload(agent: ActorCritic, meta: dict[str, Any]) -> dict[s
         "privileged_dim": agent.privileged_dim,
         "hidden_dims": list(agent.hidden_dims),
         "critic_hidden_dims": list(agent.critic_hidden_dims),
+        "critic_arch": agent.critic_arch,
         "activation": agent.activation,
         "use_layer_norm": agent.use_layer_norm,
         "use_obs_norm": agent.use_obs_norm,
@@ -707,6 +815,10 @@ def train_ppo(
             priv_static_slice = (int(raw_static_slice[0]), int(raw_static_slice[1]))
         except Exception:
             priv_static_slice = (0, min(5, priv_dim))
+        try:
+            env_priv_mode = str(envs.get_attr("privileged_obs_mode")[0])
+        except Exception:
+            env_priv_mode = "v1"
 
         agent = ActorCritic(
             obs_dim=obs_dim,
@@ -715,6 +827,7 @@ def train_ppo(
             hidden_dims=cfg.hidden_dims,
             init_log_std=cfg.init_log_std,
             critic_hidden_dims=cfg.critic_hidden_dims,
+            critic_arch=cfg.critic_arch,
             activation=cfg.activation,
             use_layer_norm=cfg.use_layer_norm,
             use_obs_norm=cfg.use_obs_norm,
@@ -803,7 +916,7 @@ def train_ppo(
             print(
                 f"[PPO] Start '{cfg.exp_name}' | mode={mode_tag} | device={device} | "
                 f"envs={cfg.num_envs} | updates={num_updates} ({num_updates * batch_size:,} steps) | "
-                f"actor={list(agent.hidden_dims)} critic={list(agent.critic_hidden_dims)} "
+                f"actor={list(agent.hidden_dims)} critic={list(agent.critic_hidden_dims)}({agent.critic_arch},p={priv_dim}/{env_priv_mode}) "
                 f"act={agent.activation} ln={agent.use_layer_norm} obsnorm={agent.use_obs_norm} | "
                 f"lags={env_history_lags} | stages={list(cfg.curriculum_stages)}",
                 flush=True,
@@ -1160,6 +1273,8 @@ def train_ppo(
                 "use_layer_norm": agent.use_layer_norm,
                 "use_obs_norm": agent.use_obs_norm,
                 "oracle_actor": cfg.oracle_actor,
+                "privileged_obs_mode": env_priv_mode,
+                "critic_arch": agent.critic_arch,
             }
 
             if cfg.val_interval_updates <= 0:
@@ -1317,6 +1432,8 @@ def train_ppo(
             "use_layer_norm": agent.use_layer_norm,
             "use_obs_norm": agent.use_obs_norm,
             "oracle_actor": cfg.oracle_actor,
+            "privileged_obs_mode": env_priv_mode,
+            "critic_arch": agent.critic_arch,
             "exp_name": cfg.exp_name,
             "stage": current_stage,
             "global_step": global_step,

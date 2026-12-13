@@ -288,6 +288,7 @@ def resolve_actor_obs_config(
         "regular_obs_dim": reg_obs_dim,
         "oracle_priv_dim": oracle_priv_dim,
         "is_oracle_teacher": is_oracle,
+        "privileged_obs_mode": str(meta.get("privileged_obs_mode", "v1")),
         "single_obs_dim": single_obs_dim,
         "history_len": int(history_len),
         "history_lags": history_lags,
@@ -312,6 +313,7 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
     kind = str(method_d["kind"])
     allow_oracle = bool(method_d.get("allow_oracle", False))
     is_oracle = False
+    priv_obs_mode = "v1"
     if kind == "pid":
         controller: Any = ClassicLOSPIDController()
         history_len = 1
@@ -328,6 +330,7 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
         history_lags = list(cfg_obs["history_lags"])
         include_ideal_thrust = bool(cfg_obs["include_ideal_thrust_obs"])
         is_oracle = bool(cfg_obs["is_oracle_teacher"])
+        priv_obs_mode = str(cfg_obs.get("privileged_obs_mode", "v1"))
 
     env = USVBerthingEnv(
         curriculum_stage=str(scen_d["stage"]),
@@ -337,6 +340,7 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
         domain_randomization=bool(scen_d["domain_rand"]),
         sensor_noise=bool(scen_d["sensor_noise"]),
         include_ideal_thrust_obs=include_ideal_thrust,
+        privileged_obs_mode=priv_obs_mode,
     )
 
     options: dict[str, Any] = {}
@@ -578,6 +582,7 @@ def record_paired_trajectory(
 ) -> dict[str, Any]:
     """在指定场景与种子下录制单个方法的完整时历轨迹（供论文轨迹与推力时历对比图使用）。"""
     is_oracle = False
+    priv_obs_mode = "v1"
     if method.kind == "pid":
         controller: Any = ClassicLOSPIDController()
         history_len = 1
@@ -594,6 +599,7 @@ def record_paired_trajectory(
         history_lags = list(cfg_obs["history_lags"])
         include_ideal_thrust = bool(cfg_obs["include_ideal_thrust_obs"])
         is_oracle = bool(cfg_obs["is_oracle_teacher"])
+        priv_obs_mode = str(cfg_obs.get("privileged_obs_mode", "v1"))
 
     env = USVBerthingEnv(
         curriculum_stage=scenario.stage,
@@ -603,6 +609,7 @@ def record_paired_trajectory(
         domain_randomization=scenario.domain_rand,
         sensor_noise=scenario.sensor_noise,
         include_ideal_thrust_obs=include_ideal_thrust,
+        privileged_obs_mode=priv_obs_mode,
     )
     options: dict[str, Any] = {}
     if scenario.physics_overrides:

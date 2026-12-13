@@ -41,6 +41,8 @@ DisturbanceFn = Callable[[float, USVState6DOF], tuple[np.ndarray, np.ndarray]]
 SINGLE_OBS_DIM = 17
 LEGACY_THRUST_OBS_DIM = 19
 PRIVILEGED_OBS_DIM = 12
+PRIVILEGED_OBS_V2_DIM = 35
+VALID_PRIVILEGED_OBS_MODES: tuple[str, ...] = ("v1", "v2")
 MULTISCALE_HISTORY_LAGS: tuple[int, ...] = (0, 1, 2, 5, 10, 20, 40, 70)
 
 
@@ -91,6 +93,7 @@ class USVBerthingEnv(gym.Env):
         dr_scale: float = 1.0,
         sensor_noise: bool | None = None,
         include_ideal_thrust_obs: bool | None = None,
+        privileged_obs_mode: str = "v1",
         history_len: int | None = None,
         history_lags: tuple[int, ...] | list[int] | None = None,
         max_episode_steps: int | None = None,
@@ -147,6 +150,12 @@ class USVBerthingEnv(gym.Env):
             if include_ideal_thrust_obs is not None
             else env_sec.get("include_ideal_thrust_obs", False)
         )
+        priv_mode = str(privileged_obs_mode).lower().strip()
+        if priv_mode not in VALID_PRIVILEGED_OBS_MODES:
+            raise ValueError(
+                f"Unknown privileged_obs_mode '{privileged_obs_mode}'. Valid: {VALID_PRIVILEGED_OBS_MODES}"
+            )
+        self.privileged_obs_mode = priv_mode
         self.guide_y_scale = float(env_sec.get("guide_y_scale", 1.6))
         self.disturbance_fn = disturbance_fn
 
@@ -213,8 +222,30 @@ class USVBerthingEnv(gym.Env):
         self.single_obs_dim = (
             LEGACY_THRUST_OBS_DIM if self.include_ideal_thrust_obs else SINGLE_OBS_DIM
         )
-        self.privileged_obs_dim = PRIVILEGED_OBS_DIM
-        self.privileged_static_slice: tuple[int, int] = (0, 5)
+        if self.privileged_obs_mode == "v2":
+            self.privileged_obs_dim = PRIVILEGED_OBS_V2_DIM
+            self.privileged_static_slice: tuple[int, int] = (18, 27)
+            self.aux_target_indices: tuple[int, ...] = (27, 28, 18, 21, 25, 29)
+            self.aux_target_names: tuple[str, ...] = (
+                "cur_x_b",
+                "cur_y_b",
+                "mass_off",
+                "lin_damp",
+                "thrust_gain",
+                "wave_hs",
+            )
+        else:
+            self.privileged_obs_dim = PRIVILEGED_OBS_DIM
+            self.privileged_static_slice = (0, 5)
+            self.aux_target_indices = (5, 6, 0, 3, 4, 7)
+            self.aux_target_names = (
+                "cur_x_w",
+                "cur_y_w",
+                "mass_off",
+                "lin_damp",
+                "thrust_gain",
+                "wave_hs",
+            )
         obs_dim = self.single_obs_dim * self.history_len
         self.observation_space = spaces.Box(
             low=-10.0, high=10.0, shape=(obs_dim,), dtype=np.float32
@@ -386,15 +417,8 @@ class USVBerthingEnv(gym.Env):
         frames = [self._obs_history[-1 - lag] for lag in reversed(self.history_lags)]
         return np.concatenate(frames, axis=0).astype(np.float32, copy=False)
 
-    def _build_privileged_obs(self) -> np.ndarray:
-        """构建 12 维纯净特权真值向量（仅通过 info 传递给训练期 Critic，绝不混入 Actor 观测）。
-
-        结构（剔除瞬时高频波浪/碰撞脉冲与内部晃荡噪声，保留低频高价值动力学与风流底牌）：
-          - [0:5]   5D 船体载荷与操纵能力真值 [总质量偏移, cg_x, cg_y, 线性水阻偏移, 推进器增益偏移]
-          - [5:7]   2D 定常海流世界速度 [v_cx, v_cy] (m/s)
-          - [7:10]  3D 海况宏观强度与主浪向 [Hs / 0.5, cos(beta_w), sin(beta_w)]
-          - [10:12] 2D 推进器一阶滞后后的真实平滑推力 [T_L / 120, T_R / 120]
-        """
+    def _build_privileged_obs_v1(self) -> np.ndarray:
+        """构建旧版 12 维特权真值向量（默认向后兼容模式）。"""
         nominal_mass = self.params.hull_dry_mass + self.params.nominal_payload
         phys_priv = np.array(
             [
@@ -426,6 +450,117 @@ class USVBerthingEnv(gym.Env):
             np.float32
         )  # 2D
         return np.concatenate([phys_priv, cur_priv, sea_priv, thrust_priv], axis=0)
+
+    def _build_privileged_obs_v2(self, state: USVState6DOF) -> np.ndarray:
+        """构建重构版 35 维船体坐标系无跳变纯净特权真值（仅训练期给 Critic，绝不混入部署 Actor）：
+
+          - [0:15]  15D 无传感器噪声的真实 6-DOF 状态（与常规观测同尺度对齐）
+          - [15:18]  3D 任务与护舷接触进度 [hold_steps/req, step/max_steps, min(fender/crash, 2)]
+          - [18:27]  9D 完整域随机化船体/推进参数（标称船居中为 0、DR 范围约 [-1, 1]）：
+                        [质量偏移, cg_x, cg_y, 线性水阻, 二次水阻, 活跃 FSE, 晃荡质量比, 推力增益, 电机滞后 tau]
+          - [27:33]  6D 船体坐标系海流与波高幅值加权海况（静水全 0、静水->微浪严格连续无跳变）：
+                        [v_cx_b/0.5, v_cy_b/0.5, Hs/0.5, (Hs/0.5)*cos(beta_b), (Hs/0.5)*sin(beta_b), (Hs/0.5)*(Tp-3)/1.5]
+          - [33:35]  2D 推进器一阶滞后真实平滑推力 [T_L/120, T_R/120]
+        """
+        x, y, z = float(state.pos_world[0]), float(state.pos_world[1]), float(state.pos_world[2])
+        roll, pitch, yaw = (
+            float(state.euler_rpy[0]),
+            float(state.euler_rpy[1]),
+            float(state.euler_rpy[2]),
+        )
+        u, v, w, p, q, r = (float(val) for val in state.vel_body)
+        yaw_err = wrap_angle_rad(yaw - self.target_yaw)
+        dx_w = self.target_xy[0] - x
+        dy_w = self.target_xy[1] - y
+        cy, sy = float(np.cos(yaw)), float(np.sin(yaw))
+        dx_b = cy * dx_w + sy * dy_w
+        dy_b = -sy * dx_w + cy * dy_w
+
+        true_state = np.array(
+            [
+                x / 10.0,
+                y / 10.0,
+                dx_b / 10.0,
+                dy_b / 10.0,
+                np.cos(yaw_err),
+                np.sin(yaw_err),
+                z / 0.5,
+                roll / 0.6,
+                pitch / 0.6,
+                u / 3.0,
+                v / 2.0,
+                w / 1.5,
+                p / 2.0,
+                q / 2.0,
+                r / 1.5,
+            ],
+            dtype=np.float32,
+        )  # 15D
+
+        hold_prog = float(self._hold_steps) / float(max(1, self.hold_steps_required))
+        time_prog = float(self._step_count) / float(max(1, self.max_episode_steps))
+        fender_norm = min(
+            float(self._last_contact.fender_normal_force) / max(self.fender_crash_force_n, 1.0),
+            2.0,
+        )
+        task_contact = np.array([hold_prog, time_prog, fender_norm], dtype=np.float32)  # 3D
+
+        nominal_mass = self.params.hull_dry_mass + self.params.nominal_payload
+        tau_scale = self.params.time_constant / max(self.params.nominal_time_constant, 1e-4)
+        phys_priv = np.array(
+            [
+                (self.params.total_mass - nominal_mass) / 15.0,
+                self.params.cg_x / 0.10,
+                self.params.cg_y / 0.05,
+                (self.params.linear_damping_scale - 1.0) / 0.40,
+                (self.params.quad_damping_scale - 1.0) / 0.40,
+                (self.params.active_fse_factor - 0.35) / 0.55,
+                (self.params.slosh_mass_ratio - 0.45) / 0.25,
+                (self.params.thruster_gain - 1.0) / 0.25,
+                (tau_scale - 1.0) / 0.55,
+            ],
+            dtype=np.float32,
+        )  # 9D
+
+        vc_x_w, vc_y_w = float(self._last_current[0]), float(self._last_current[1])
+        vc_x_b = cy * vc_x_w + sy * vc_y_w
+        vc_y_b = -sy * vc_x_w + cy * vc_y_w
+        if self.wave_field is not None and self.wave_field.sample.hs_m > 1e-6:
+            smp = self.wave_field.sample
+            hs_norm = float(smp.hs_m) / 0.5
+            beta_b = wrap_angle_rad(float(smp.wave_dir_rad) - yaw)
+            tp_norm = (float(smp.tp_s) - 3.0) / 1.5
+            sea_priv = np.array(
+                [
+                    vc_x_b / 0.5,
+                    vc_y_b / 0.5,
+                    hs_norm,
+                    hs_norm * float(np.cos(beta_b)),
+                    hs_norm * float(np.sin(beta_b)),
+                    hs_norm * tp_norm,
+                ],
+                dtype=np.float32,
+            )  # 6D
+        else:
+            sea_priv = np.array(
+                [vc_x_b / 0.5, vc_y_b / 0.5, 0.0, 0.0, 0.0, 0.0],
+                dtype=np.float32,
+            )  # 6D
+
+        thrust_priv = np.clip(self.hydro.thrust_actual / 120.0, -2.0, 2.0).astype(
+            np.float32
+        )  # 2D
+        out = np.concatenate([true_state, task_contact, phys_priv, sea_priv, thrust_priv], axis=0)
+        return np.clip(out, -10.0, 10.0)
+
+    def _build_privileged_obs(self, state: USVState6DOF | None = None) -> np.ndarray:
+        """构建纯净特权真值向量（v1=12D 向后兼容，v2=35D 船体系无跳变重构版，仅训练期给 Critic）。"""
+        if self.privileged_obs_mode == "v2":
+            st = state if state is not None else self._last_state
+            if st is None:
+                return np.zeros(PRIVILEGED_OBS_V2_DIM, dtype=np.float32)
+            return self._build_privileged_obs_v2(st)
+        return self._build_privileged_obs_v1()
 
     def _is_within_berth_criteria(self, state: USVState6DOF) -> bool:
         """判断当前单帧是否同时满足精准靠泊的位置、航向与低速停稳判据。"""
@@ -478,7 +613,7 @@ class USVBerthingEnv(gym.Env):
             "fse_gm_t_ratio": float(self.params.stability_metrics["fse_gm_t_ratio"]),
             "dr_scale": float(self._active_dr_scale),
             **sea_info,
-            "privileged_obs": self._build_privileged_obs(),
+            "privileged_obs": self._build_privileged_obs(state),
         }
 
     def reset(

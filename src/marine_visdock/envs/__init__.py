@@ -3,6 +3,7 @@
 from marine_visdock.envs.berthing_env import (
     MULTISCALE_HISTORY_LAGS,
     PRIVILEGED_OBS_DIM,
+    PRIVILEGED_OBS_V2_DIM,
     SINGLE_OBS_DIM,
     USVBerthingEnv,
     load_berthing_env_config,
@@ -13,6 +14,7 @@ from marine_visdock.envs.berthing_env import (
 __all__ = [
     "MULTISCALE_HISTORY_LAGS",
     "PRIVILEGED_OBS_DIM",
+    "PRIVILEGED_OBS_V2_DIM",
     "SINGLE_OBS_DIM",
     "USVBerthingEnv",
     "load_berthing_env_config",
