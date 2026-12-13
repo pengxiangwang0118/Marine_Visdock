@@ -214,6 +214,7 @@ class USVBerthingEnv(gym.Env):
             LEGACY_THRUST_OBS_DIM if self.include_ideal_thrust_obs else SINGLE_OBS_DIM
         )
         self.privileged_obs_dim = PRIVILEGED_OBS_DIM
+        self.privileged_static_slice: tuple[int, int] = (0, 5)
         obs_dim = self.single_obs_dim * self.history_len
         self.observation_space = spaces.Box(
             low=-10.0, high=10.0, shape=(obs_dim,), dtype=np.float32

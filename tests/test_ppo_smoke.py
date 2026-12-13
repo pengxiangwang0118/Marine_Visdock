@@ -389,6 +389,20 @@ def test_v6_p0_sym_priv12_oracle_and_decoupling_gates(tmp_path: Path) -> None:
     assert rep["total_episodes"] == 2
 
 
+class _AsyncSmokeFactory:
+    """顶层可序列化环境工厂，确保 Windows AsyncVectorEnv spawn 路径也被单测覆盖。"""
+
+    def __call__(self, rank: int, stage: str) -> USVBerthingEnv:
+        del rank
+        return USVBerthingEnv(
+            curriculum_stage=stage,
+            history_len=4,
+            domain_randomization=True,
+            sensor_noise=True,
+            max_episode_steps=20,
+        )
+
+
 def test_ppo_stage1_priv_gate_and_static_reg_smoke(tmp_path: Path) -> None:
     """阶段 1 门控与静态底牌防背学号正则校验：前置阶段 gate=0，目标阶段线性放大到 1，导出仍严格零特权。"""
     with pytest.raises(ValueError):
@@ -424,17 +438,7 @@ def test_ppo_stage1_priv_gate_and_static_reg_smoke(tmp_path: Path) -> None:
         save_dir=str(save_dir),
     )
 
-    def _factory(rank: int, stage: str) -> USVBerthingEnv:
-        del rank
-        return USVBerthingEnv(
-            curriculum_stage=stage,
-            history_len=4,
-            domain_randomization=True,
-            sensor_noise=True,
-            max_episode_steps=20,
-        )
-
-    summary = train_ppo(_factory, cfg, use_async_vec=False, verbose=False)
+    summary = train_ppo(_AsyncSmokeFactory(), cfg, use_async_vec=True, verbose=False)
     hist = summary["history"]
     assert len(hist) == 4
     # U1(calm_easy)=0.0, U2(wave_mild)=0.0, U3(wave_moderate)=0.5, U4(wave_moderate)=1.0
