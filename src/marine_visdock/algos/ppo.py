@@ -706,6 +706,14 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
         raise ValueError(
             f"aux_est_warmup_scale must be within [0.0, 1.0], got {cfg.aux_est_warmup_scale}."
         )
+    if cfg.aux_sync_priv_gate:
+        if float(cfg.aux_est_coef) <= 0.0:
+            raise ValueError("aux_sync_priv_gate=True requires aux_est_coef > 0.")
+        if not cfg.priv_warmup_stage:
+            raise ValueError(
+                "aux_sync_priv_gate=True requires a non-empty priv_warmup_stage "
+                "so aux_scale synchronizes with a real Critic priv_gate ramp."
+            )
     if float(cfg.aux_est_coef) > 0.0:
         if not cfg.use_privileged_critic:
             raise ValueError("aux_est_coef > 0 requires use_privileged_critic=True.")

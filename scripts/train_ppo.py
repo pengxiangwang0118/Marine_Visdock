@@ -85,7 +85,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--priv-static-noise-std", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌注入的高斯抖动标准差")
     p.add_argument("--priv-static-dropout", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌的随机通道遮罩比例")
     p.add_argument("--aux-est-coef", type=float, default=0.0, help="可选：训练期 Actor 辅助物理估计头权重（0 关闭；导出部署权重自动剥离）")
-    p.add_argument("--aux-est-warmup-stage", type=str, default="wave_mild", help="可选：辅助物理估计头开始低权重热身的课程阶段（空字符串表示全程全权重）")
+    p.add_argument("--aux-est-warmup-stage", type=str, default="", help="可选：辅助物理估计头开始低权重热身的课程阶段（默认空字符串表示全程全权重，与 PPOConfig 一致）")
     p.add_argument("--aux-est-warmup-scale", type=float, default=0.25, help="可选：热身阶段内辅助估计头权重倍率（进入下一阶段后恢复 1.0）")
     p.add_argument(
         "--aux-sync-priv-gate",

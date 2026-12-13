@@ -659,7 +659,22 @@ def test_ppo_stage3_aux_estimator_and_zero_priv_export_smoke(tmp_path: Path) -> 
 
 
 def test_ppo_stage3_aux_sync_priv_gate_smoke(tmp_path: Path) -> None:
-    """阶段 3 路线 B 核验：aux_sync_priv_gate=True 时 aux_scale 全程与 Critic priv_gate 精确同步平滑爬坡。"""
+    """阶段 3 路线 B 核验：aux_sync_priv_gate=True 参数校验及 aux_scale 与 Critic priv_gate 精确同步平滑爬坡。"""
+    with pytest.raises(ValueError):
+        PPOConfig(
+            use_privileged_critic=True,
+            priv_warmup_stage="calm_std",
+            aux_est_coef=0.0,
+            aux_sync_priv_gate=True,
+        )
+    with pytest.raises(ValueError):
+        PPOConfig(
+            use_privileged_critic=True,
+            priv_warmup_stage="",
+            aux_est_coef=0.03,
+            aux_sync_priv_gate=True,
+        )
+
     sync_dir = tmp_path / "stage3_aux_sync"
     cfg_sync = PPOConfig(
         exp_name="smoke_stage3_aux_sync",
