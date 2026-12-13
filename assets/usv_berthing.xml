@@ -125,13 +125,13 @@
             pos="-1.20 1.85 0.75" size="0.08 0.10" material="sensor_dark"/>
       <geom name="bollard_4_vis" class="visual" type="cylinder"
             pos="-1.20 -1.85 0.75" size="0.08 0.10" material="sensor_dark"/>
-      <!-- 视觉层：橙黄色橡胶防撞护舷（半径 0.12 m，中心 z=0.15 m，覆盖 z∈[0.03, 0.27] 适配 6-DOF 起伏） -->
-      <geom name="fender_end_vis" class="visual" type="capsule"
-            fromto="1.52 -1.10 0.15  1.52 1.10 0.15" size="0.12" material="rubber_fender"/>
-      <geom name="fender_left_side_vis" class="visual" type="capsule"
-            fromto="-1.45 1.18 0.15  1.38 1.18 0.15" size="0.12" material="rubber_fender"/>
-      <geom name="fender_right_side_vis" class="visual" type="capsule"
-            fromto="-1.45 -1.18 0.15  1.38 -1.18 0.15" size="0.12" material="rubber_fender"/>
+      <!-- 视觉层：橙黄色垂向橡胶防撞护板（覆盖 z∈[-0.05, 0.27]，彻底封堵波谷下沿漏空；侧条末端 x=1.38 与端头 x=1.40 留 2 cm 接缝避免转角重复接触） -->
+      <geom name="fender_end_vis" class="visual" type="box"
+            pos="1.52 0 0.11" size="0.12 1.22 0.16" material="rubber_fender"/>
+      <geom name="fender_left_side_vis" class="visual" type="box"
+            pos="-0.095 1.18 0.11" size="1.475 0.12 0.16" material="rubber_fender"/>
+      <geom name="fender_right_side_vis" class="visual" type="box"
+            pos="-0.095 -1.18 0.11" size="1.475 0.12 0.16" material="rubber_fender"/>
       <geom name="fender_entry_left_vis" class="visual" type="sphere"
             pos="-1.58 1.26 0.15" size="0.15" material="rubber_fender"/>
       <geom name="fender_entry_right_vis" class="visual" type="sphere"
@@ -145,12 +145,12 @@
       <geom name="dock_right_pier_col" class="dock_collision" type="box"
             pos="0.0 -1.85 0.32" size="1.60 0.60 0.35"/>
 
-      <geom name="fender_end_col" class="fender_collision" type="capsule"
-            fromto="1.52 -1.10 0.15  1.52 1.10 0.15" size="0.12"/>
-      <geom name="fender_left_side_col" class="fender_collision" type="capsule"
-            fromto="-1.45 1.18 0.15  1.38 1.18 0.15" size="0.12"/>
-      <geom name="fender_right_side_col" class="fender_collision" type="capsule"
-            fromto="-1.45 -1.18 0.15  1.38 -1.18 0.15" size="0.12"/>
+      <geom name="fender_end_col" class="fender_collision" type="box"
+            pos="1.52 0 0.11" size="0.12 1.22 0.16"/>
+      <geom name="fender_left_side_col" class="fender_collision" type="box"
+            pos="-0.095 1.18 0.11" size="1.475 0.12 0.16"/>
+      <geom name="fender_right_side_col" class="fender_collision" type="box"
+            pos="-0.095 -1.18 0.11" size="1.475 0.12 0.16"/>
       <geom name="fender_entry_left_col" class="fender_collision" type="sphere"
             pos="-1.58 1.26 0.15" size="0.15"/>
       <geom name="fender_entry_right_col" class="fender_collision" type="sphere"

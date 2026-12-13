@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 from gymnasium.utils.env_checker import check_env
 
-from marine_visdock.envs import PRIVILEGED_OBS_DIM, SINGLE_OBS_DIM, USVBerthingEnv
+from marine_visdock.envs import (
+    MULTISCALE_HISTORY_LAGS,
+    PRIVILEGED_OBS_DIM,
+    SINGLE_OBS_DIM,
+    USVBerthingEnv,
+)
 
 
 def test_gymnasium_official_check_env() -> None:
@@ -19,7 +24,7 @@ def test_gymnasium_official_check_env() -> None:
 
 
 def test_deterministic_reset_and_history_stacking() -> None:
-    """验证同种子 reset 确定性、17 维常规观测、滑窗拼接、旧版 19 维兼容与 28 维特权通道。"""
+    """验证同种子 reset 确定性、17 维常规观测、滑窗拼接、旧版 19 维兼容与 12 维特权通道。"""
     env1 = USVBerthingEnv(curriculum_stage="calm_std", history_len=4)
     env2 = USVBerthingEnv(curriculum_stage="calm_std", history_len=4)
     env_legacy = USVBerthingEnv(curriculum_stage="calm_std", include_ideal_thrust_obs=True)
@@ -27,13 +32,13 @@ def test_deterministic_reset_and_history_stacking() -> None:
         obs1, info1 = env1.reset(seed=42)
         obs2, info2 = env2.reset(seed=42)
         assert SINGLE_OBS_DIM == 17
-        assert PRIVILEGED_OBS_DIM == 28
+        assert PRIVILEGED_OBS_DIM == 12
         assert obs1.shape == (SINGLE_OBS_DIM * 4,)
         assert np.allclose(obs1, obs2)
         assert info1["privileged_obs"].shape == (PRIVILEGED_OBS_DIM,)
         assert np.all(np.isfinite(info1["privileged_obs"]))
-        # 静水海况下 [16:20] 海况统计特征严格为 0
-        assert np.allclose(info1["privileged_obs"][16:20], 0.0)
+        # 静水海况下 [7:10] 海况统计特征严格为 0
+        assert np.allclose(info1["privileged_obs"][7:10], 0.0)
         assert info1["fender_force_n"] == 0.0
         assert info1["dock_force_n"] == 0.0
 
@@ -58,17 +63,17 @@ def test_sensor_noise_and_wave_curriculum_stages() -> None:
         # 开启传感器噪声后常规观测不同，但仍在合法范围内
         assert not np.allclose(obs_c, obs_n)
         assert np.all(np.isfinite(obs_n))
-        # 推进若干步确认特权通道真实记录推进器推力[8:10]、海况谱[16:20]与非零波浪载荷[20:26]
+        # 推进若干步确认特权通道真实记录定常海流[5:7]、海况强度与主浪向[7:10]及推进器滞后推力[10:12]
         for _ in range(10):
             _, _, term, trunc, info_step = env_noisy.step(np.array([0.5, 0.5], dtype=np.float32))
             if term or trunc:
                 break
         priv = info_step["privileged_obs"]
-        assert priv.shape == (28,)
-        assert priv[8] > 0.1 and priv[9] > 0.1  # 真实推进器推力非零
-        assert priv[16] > 0.3 and priv[17] > 0.4  # Hs / Tp 海况参数非零
-        assert abs(np.hypot(priv[18], priv[19]) - 1.0) < 1e-5  # cos/sin 单位圆
-        assert np.linalg.norm(priv[20:26]) > 1e-3  # 6-DOF 瞬时波浪载荷非零
+        assert priv.shape == (12,)
+        assert np.linalg.norm(priv[5:7]) > 0.05  # 定常海流速度非零
+        assert priv[7] > 0.3  # Hs / 0.5 海况有义波高非零
+        assert abs(np.hypot(priv[8], priv[9]) - 1.0) < 1e-5  # 主浪向 cos/sin 单位圆
+        assert priv[10] > 0.1 and priv[11] > 0.1  # 真实推进器滞后推力非零
     finally:
         env_clean.close()
         env_noisy.close()
@@ -279,3 +284,124 @@ def test_rng_stream_decoupling_and_dr_scale_api() -> None:
     finally:
         env_nodr.close()
         env_dr.close()
+
+
+def test_doorway_camping_045m_has_negative_return() -> None:
+    """防泊位门口养老检验：停在成功圈外 0.45 m（pos_tol=0.40 m 外）不能靠 precision_bonus 抵消耗时。"""
+    env = USVBerthingEnv(curriculum_stage="calm_easy")
+    try:
+        assert env._precision_radius_m == pytest.approx(0.40)
+        env.reset(
+            seed=3,
+            options={"init_pos": (-0.45, 0.0, 0.0), "init_yaw": 0.0, "init_vel_body": np.zeros(6)},
+        )
+        total_r = 0.0
+        for _ in range(100):
+            _, r, terminated, truncated, _ = env.step(np.array([0.0, 0.0], dtype=np.float32))
+            total_r += r
+            assert not terminated and not truncated
+        # 每步至少扣 time_penalty(-0.012) + dist_cost(-0.0054) ≈ -0.0174，100 步必显著低于 -1.2
+        assert total_r < -1.2, f"Doorway camping at 0.45m must strictly lose reward, got {total_r:.3f}"
+    finally:
+        env.close()
+
+
+def test_multiscale_history_lags_timing_and_validation() -> None:
+    """验证多尺度非均匀 8 帧 [0,1,2,5,10,20,40,70] 输出精确 136D、时间对齐且非法配置报错。"""
+    with pytest.raises(ValueError):
+        USVBerthingEnv(history_lags=(1, 2, 3))
+    with pytest.raises(ValueError):
+        USVBerthingEnv(history_lags=(0, 2, 2))
+    with pytest.raises(ValueError):
+        USVBerthingEnv(history_len=4, history_lags=MULTISCALE_HISTORY_LAGS)
+
+    env = USVBerthingEnv(
+        curriculum_stage="calm_easy",
+        history_lags=MULTISCALE_HISTORY_LAGS,
+        domain_randomization=False,
+        sensor_noise=False,
+    )
+    try:
+        assert env.history_len == 8
+        assert env.history_lags == MULTISCALE_HISTORY_LAGS
+        assert env.observation_space.shape == (SINGLE_OBS_DIM * 8,)
+
+        obs0, _ = env.reset(
+            seed=12,
+            options={"init_pos": (-5.0, 0.0, 0.0), "init_yaw": 0.0, "init_vel_body": np.zeros(6)},
+        )
+        # Reset 时全部 8 个槽位应为同一初始单帧
+        frames0 = obs0.reshape(8, SINGLE_OBS_DIM)
+        for k in range(1, 8):
+            assert np.allclose(frames0[k], frames0[0])
+
+        # 推进 75 步，逐帧记录当前单帧，核对每个 lag 槽位严格对应历史 t - lag 帧
+        recorded = [frames0[-1].copy()]
+        for t in range(1, 76):
+            act = np.array([0.15 * np.sin(0.1 * t), 0.12 * np.cos(0.1 * t)], dtype=np.float32)
+            obs_t, _, term, trunc, _ = env.step(act)
+            assert not term and not trunc
+            f_t = obs_t.reshape(8, SINGLE_OBS_DIM)
+            recorded.append(f_t[-1].copy())
+            if t >= 70:
+                for slot_idx, lag in enumerate(reversed(MULTISCALE_HISTORY_LAGS)):
+                    assert np.allclose(f_t[slot_idx], recorded[t - lag], atol=1e-6)
+    finally:
+        env.close()
+
+
+def test_v6_p0_reward_invariants_fender_cap_and_centering() -> None:
+    """验证 P0 奖励规范：红线一字不动、单步护舷扣分封顶 >= -1.0、居中停稳显著优于贴墙、坞口无阻挡罚分。"""
+    env = USVBerthingEnv(curriculum_stage="calm_easy", domain_randomization=False, sensor_noise=False)
+    try:
+        # 1. 不可触碰红线严格不变
+        assert env.pos_tol_m == pytest.approx(0.40)
+        assert np.rad2deg(env.yaw_tol_rad) == pytest.approx(12.0)
+        assert env.speed_tol_mps == pytest.approx(0.25)
+        assert env.yaw_rate_tol_radps == pytest.approx(0.22)
+        assert env.hold_duration_s == pytest.approx(1.5)
+        assert env.dock_crash_force_n == pytest.approx(25.0)
+        assert env.fender_safe_force_n == pytest.approx(180.0)
+        assert env.fender_crash_force_n == pytest.approx(400.0)
+        assert env.max_tilt_deg == pytest.approx(35.0)
+
+        # 2. wave_mixed 配比已调为 rough 50%
+        probs = env.env_cfg["curriculum_stages"]["wave_mixed"]["sea_state_probs"]
+        assert probs == {"calm": 0.05, "mild": 0.10, "moderate": 0.35, "rough": 0.50}
+
+        # 3. 居中停稳 (y=0.00) vs 贴边停稳 (y=0.38) 的 30 步回报差显著拉大 (>= 3.0 分)
+        def _hold_return(y0: float) -> float:
+            env.reset(
+                seed=0,
+                options={"init_pos": (0.0, y0, 0.0), "init_yaw": 0.0, "init_vel_body": np.zeros(6)},
+            )
+            ret = 0.0
+            for _ in range(env.hold_steps_required):
+                _, r, term, trunc, inf = env.step(np.zeros(2, dtype=np.float32))
+                ret += r
+                if term or trunc:
+                    assert inf["event"] == "success"
+                    break
+            return ret
+
+        ret_center = _hold_return(0.00)
+        ret_edge = _hold_return(0.38)
+        assert ret_center - ret_edge >= 3.0, (
+            f"Centering spread too small: center={ret_center:.2f}, edge={ret_edge:.2f}"
+        )
+        assert ret_edge > 20.0
+
+        # 4. 单步护舷扣分封顶：撞毁当步总扣分不应因巨额无封顶线性惩罚炸穿（fender_crash_penalty=-10, cap=-1）
+        env.reset(
+            seed=1,
+            options={"init_pos": (-2.5, 0.0, 0.0), "init_yaw": 0.0, "init_vel_body": np.zeros(6)},
+        )
+        min_step_r = 0.0
+        for _ in range(120):
+            _, r, term, trunc, _ = env.step(np.array([1.0, 1.0], dtype=np.float32))
+            min_step_r = min(min_step_r, r)
+            if term or trunc:
+                break
+        assert min_step_r >= -12.0, f"Single-step fender penalty uncapped: {min_step_r:.2f}"
+    finally:
+        env.close()

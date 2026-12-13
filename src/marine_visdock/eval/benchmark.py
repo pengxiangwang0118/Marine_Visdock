@@ -24,8 +24,13 @@ import numpy as np
 import torch
 
 from marine_visdock import PROJECT_ROOT
-from marine_visdock.algos import ClassicLOSPIDController, load_standalone_actor
-from marine_visdock.envs import USVBerthingEnv
+from marine_visdock.algos import (
+    ACTOR_ONLY_FORMAT,
+    ORACLE_TEACHER_FORMAT,
+    ClassicLOSPIDController,
+    load_standalone_actor,
+)
+from marine_visdock.envs import USVBerthingEnv, validate_history_lags
 from marine_visdock.viz import PUB_COLORS, wilson_ci
 
 
@@ -41,6 +46,7 @@ class MethodSpec:
     color: str = PUB_COLORS["navy"]
     linestyle: str = "-"
     linewidth: float = 2.0
+    allow_oracle: bool = False
 
 
 @dataclass(frozen=True)
@@ -230,39 +236,68 @@ DEFAULT_MODULE4_SCENARIOS: tuple[ScenarioSpec, ...] = (
 )
 
 
-def resolve_actor_obs_config(actor_path: Path) -> dict[str, Any]:
-    """检查部署态 Actor 权重文件，验证零特权解耦并推断所需观测配置（17D*H 或兼容 19D）。"""
+def resolve_actor_obs_config(
+    actor_path: Path, *, allow_oracle: bool = False
+) -> dict[str, Any]:
+    """检查部署态 Actor 权重文件，验证零特权解耦并推断所需观测配置（17D*H、多尺度 lags 或兼容 19D）。"""
     ckpt = torch.load(actor_path, map_location="cpu", weights_only=False)
+    ckpt_fmt = str(ckpt.get("format", "unknown"))
+    is_oracle = ckpt_fmt == ORACLE_TEACHER_FORMAT or int(ckpt.get("oracle_priv_dim", 0)) > 0
+    if is_oracle:
+        if not allow_oracle:
+            raise RuntimeError(
+                f"Decoupling violation: oracle teacher checkpoint '{actor_path}' cannot be deployed."
+            )
+    elif ckpt_fmt != ACTOR_ONLY_FORMAT or "actor_state_dict" not in ckpt:
+        raise RuntimeError(
+            f"Decoupling violation: expected '{ACTOR_ONLY_FORMAT}' with actor_state_dict in {actor_path}, got '{ckpt_fmt}'."
+        )
+
     sd = ckpt.get("actor_state_dict", {})
     has_priv_key = any("critic" in k.lower() or "priv" in k.lower() for k in sd.keys())
     if has_priv_key:
         raise RuntimeError(f"Decoupling violation: critic/priv key found in {actor_path}")
 
-    actor, meta = load_standalone_actor(actor_path, device="cpu")
+    actor, meta = load_standalone_actor(actor_path, device="cpu", allow_oracle=allow_oracle)
     obs_dim = int(actor.obs_dim)
+    oracle_priv_dim = int(actor.oracle_priv_dim)
+    reg_obs_dim = obs_dim - oracle_priv_dim
     n_params = sum(p.numel() for p in actor.parameters())
 
-    if obs_dim == 19:
+    if reg_obs_dim == 19 and not is_oracle:
         history_len = 1
         include_ideal_thrust = True
         single_obs_dim = 19
-    elif obs_dim % 17 == 0:
-        history_len = obs_dim // 17
+    elif reg_obs_dim > 0 and reg_obs_dim % 17 == 0:
+        history_len = reg_obs_dim // 17
         include_ideal_thrust = False
         single_obs_dim = 17
     else:
-        raise ValueError(f"Unsupported actor obs_dim={obs_dim} in {actor_path}")
+        raise ValueError(f"Unsupported actor regular obs_dim={reg_obs_dim} in {actor_path}")
+
+    raw_lags = meta.get("history_lags")
+    if raw_lags is not None:
+        history_lags = list(validate_history_lags(raw_lags, expected_len=history_len))
+    else:
+        history_lags = list(range(history_len))
 
     return {
         "actor_path": str(actor_path.resolve()),
-        "format": str(ckpt.get("format", "unknown")),
+        "format": ckpt_fmt,
         "obs_dim": obs_dim,
+        "regular_obs_dim": reg_obs_dim,
+        "oracle_priv_dim": oracle_priv_dim,
+        "is_oracle_teacher": is_oracle,
         "single_obs_dim": single_obs_dim,
         "history_len": int(history_len),
+        "history_lags": history_lags,
         "include_ideal_thrust_obs": bool(include_ideal_thrust),
+        "activation": actor.activation,
+        "use_layer_norm": actor.use_layer_norm,
+        "use_obs_norm": actor.use_obs_norm,
         "num_parameters": int(n_params),
         "file_size_kb": round(actor_path.stat().st_size / 1024.0, 1),
-        "zero_privileged_verified": True,
+        "zero_privileged_verified": not is_oracle,
         "train_stage": str(meta.get("stage", "")),
         "train_step": int(meta.get("global_step", 0)),
         "train_sr": float(meta.get("success_rate", 0.0)),
@@ -275,24 +310,30 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
     torch.set_num_threads(1)
 
     kind = str(method_d["kind"])
+    allow_oracle = bool(method_d.get("allow_oracle", False))
+    is_oracle = False
     if kind == "pid":
         controller: Any = ClassicLOSPIDController()
         history_len = 1
+        history_lags: list[int] | None = None
         include_ideal_thrust = False
     else:
         actor_path = Path(method_d["actor_path"])
         if not actor_path.is_absolute():
             actor_path = PROJECT_ROOT / actor_path
-        cfg_obs = resolve_actor_obs_config(actor_path)
-        controller, _ = load_standalone_actor(actor_path, device="cpu")
+        cfg_obs = resolve_actor_obs_config(actor_path, allow_oracle=allow_oracle)
+        controller, _ = load_standalone_actor(actor_path, device="cpu", allow_oracle=allow_oracle)
         controller.eval()
         history_len = int(cfg_obs["history_len"])
+        history_lags = list(cfg_obs["history_lags"])
         include_ideal_thrust = bool(cfg_obs["include_ideal_thrust_obs"])
+        is_oracle = bool(cfg_obs["is_oracle_teacher"])
 
     env = USVBerthingEnv(
         curriculum_stage=str(scen_d["stage"]),
         sea_state=str(scen_d["sea_state"]),
         history_len=history_len,
+        history_lags=history_lags,
         domain_randomization=bool(scen_d["domain_rand"]),
         sensor_noise=bool(scen_d["sensor_noise"]),
         include_ideal_thrust_obs=include_ideal_thrust,
@@ -315,7 +356,12 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
         ep_ret = 0.0
         done = False
         while not done:
-            act = controller.act_deterministic(obs, device="cpu")
+            ctrl_obs = (
+                np.concatenate([obs, np.asarray(info["privileged_obs"], dtype=np.float32)], axis=0)
+                if is_oracle
+                else obs
+            )
+            act = controller.act_deterministic(ctrl_obs, device="cpu")
             obs, rew, term, trunc, info = env.step(act)
             ep_ret += float(rew)
             done = bool(term or trunc)
@@ -430,7 +476,7 @@ def run_module4_benchmark(
                 p = PROJECT_ROOT / p
             if not p.exists():
                 raise FileNotFoundError(f"Missing actor checkpoint for '{m.key}': {p}")
-            decoupled_checks[m.key] = resolve_actor_obs_config(p)
+            decoupled_checks[m.key] = resolve_actor_obs_config(p, allow_oracle=m.allow_oracle)
 
     # 2. 构造全部 (method, scenario) 并行任务
     tasks = [(asdict(m), asdict(s), int(n_episodes)) for m in methods for s in scenarios]
@@ -531,24 +577,29 @@ def record_paired_trajectory(
     seed: int,
 ) -> dict[str, Any]:
     """在指定场景与种子下录制单个方法的完整时历轨迹（供论文轨迹与推力时历对比图使用）。"""
+    is_oracle = False
     if method.kind == "pid":
         controller: Any = ClassicLOSPIDController()
         history_len = 1
+        history_lags: list[int] | None = None
         include_ideal_thrust = False
     else:
         p = Path(method.actor_path)
         if not p.is_absolute():
             p = PROJECT_ROOT / p
-        cfg_obs = resolve_actor_obs_config(p)
-        controller, _ = load_standalone_actor(p, device="cpu")
+        cfg_obs = resolve_actor_obs_config(p, allow_oracle=method.allow_oracle)
+        controller, _ = load_standalone_actor(p, device="cpu", allow_oracle=method.allow_oracle)
         controller.eval()
         history_len = int(cfg_obs["history_len"])
+        history_lags = list(cfg_obs["history_lags"])
         include_ideal_thrust = bool(cfg_obs["include_ideal_thrust_obs"])
+        is_oracle = bool(cfg_obs["is_oracle_teacher"])
 
     env = USVBerthingEnv(
         curriculum_stage=scenario.stage,
         sea_state=scenario.sea_state,
         history_len=history_len,
+        history_lags=history_lags,
         domain_randomization=scenario.domain_rand,
         sensor_noise=scenario.sensor_noise,
         include_ideal_thrust_obs=include_ideal_thrust,
@@ -578,7 +629,12 @@ def record_paired_trajectory(
 
     done = False
     while not done:
-        act = controller.act_deterministic(obs, device="cpu")
+        ctrl_obs = (
+            np.concatenate([obs, np.asarray(info["privileged_obs"], dtype=np.float32)], axis=0)
+            if is_oracle
+            else obs
+        )
+        act = controller.act_deterministic(ctrl_obs, device="cpu")
         obs, _, term, trunc, info = env.step(act)
         st = env._last_state
         assert st is not None

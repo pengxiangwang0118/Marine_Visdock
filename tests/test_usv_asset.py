@@ -112,3 +112,52 @@ def test_physics_yaml_consistent_with_6dof_xml() -> None:
     assert np.isclose(model.actuator_ctrlrange[0, 1], cfg["thrusters"]["max_forward_thrust"], atol=0.05)
     assert "hydrostatics" in cfg
     assert "z_wdot_ratio" in cfg["added_mass"]
+
+
+def test_fender_bottom_coverage_blocks_wave_trough_concrete_leak() -> None:
+    """验证修复后的垂向橡胶护板覆盖至 z=-0.05 m，波谷下沉叠加横摇时必先碰护舷而不漏撞混凝土。"""
+    model = mujoco.MjModel.from_xml_path(str(XML_PATH))
+    data = mujoco.MjData(model)
+
+    # 1. 保持原静水居中净空（|Y|=1.06 m，直船半宽 0.54 m -> 净空 0.52 m）
+    data.qpos[:] = [0.0, 0.51, 0.0, 1.0, 0.0, 0.0, 0.0]
+    mujoco.mj_forward(model, data)
+    assert data.ncon == 0, f"Berth clearance narrowed unexpectedly at y=0.51: ncon={data.ncon}"
+
+    # 2. 波谷吃水下沉 z ∈ {-0.17, -0.20, -0.25} m 与横摇 roll ∈ {0°, ±15°} 下向侧壁推进，首触必为橡胶护舷
+    for z_val in (-0.17, -0.20, -0.25):
+        for roll_deg in (0.0, 15.0, -15.0):
+            half = np.deg2rad(roll_deg) * 0.5
+            quat = [float(np.cos(half)), float(np.sin(half)), 0.0, 0.0]
+            for sign in (1.0, -1.0):
+                first_geoms: set[str] = set()
+                for y_mag in np.linspace(0.45, 0.90, 91):
+                    data.qpos[:] = [0.0, sign * float(y_mag), z_val, *quat]
+                    mujoco.mj_forward(model, data)
+                    if data.ncon > 0:
+                        for idx in range(data.ncon):
+                            c = data.contact[idx]
+                            g1 = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, c.geom1) or ""
+                            g2 = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, c.geom2) or ""
+                            first_geoms.update((g1, g2))
+                        break
+                assert any(g.startswith("fender_") for g in first_geoms), (
+                    f"Expected fender first at z={z_val}, roll={roll_deg}, sign={sign}, got {first_geoms}"
+                )
+                assert not any(g.startswith("dock_") for g in first_geoms), (
+                    f"Bare concrete hit before fender at z={z_val}, roll={roll_deg}, sign={sign}: {first_geoms}"
+                )
+
+    # 3. 波谷下沉 z=-0.25 m 向端头墙推进，首触必为 fender_end_col
+    first_end: set[str] = set()
+    for x_val in np.linspace(0.30, 0.70, 81):
+        data.qpos[:] = [float(x_val), 0.0, -0.25, 1.0, 0.0, 0.0, 0.0]
+        mujoco.mj_forward(model, data)
+        if data.ncon > 0:
+            for idx in range(data.ncon):
+                c = data.contact[idx]
+                g1 = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, c.geom1) or ""
+                g2 = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, c.geom2) or ""
+                first_end.update((g1, g2))
+            break
+    assert "fender_end_col" in first_end and not any(g.startswith("dock_") for g in first_end), first_end

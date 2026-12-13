@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from marine_visdock.algos import PPOConfig, train_ppo
 from marine_visdock.envs import USVBerthingEnv
 
 
@@ -14,24 +13,34 @@ class BerthingEnvFactory:
     def __init__(
         self,
         history_len: int = 1,
+        history_lags: tuple[int, ...] | None = None,
         domain_rand: bool = False,
         sensor_noise: bool = False,
         sea_state: str | None = None,
+        env_cfg_path: str | None = None,
     ) -> None:
         self.history_len = int(history_len)
+        self.history_lags = tuple(int(x) for x in history_lags) if history_lags is not None else None
         self.domain_rand = bool(domain_rand)
         self.sensor_noise = bool(sensor_noise)
         self.sea_state = sea_state
+        self.env_cfg_path = env_cfg_path
 
     def __call__(self, rank: int, stage: str) -> USVBerthingEnv:
         del rank
         return USVBerthingEnv(
             curriculum_stage=stage,
+            env_cfg_path=Path(self.env_cfg_path) if self.env_cfg_path else None,
             sea_state=self.sea_state,
-            history_len=self.history_len,
+            history_len=None if self.history_lags is not None else self.history_len,
+            history_lags=self.history_lags,
             domain_randomization=self.domain_rand,
             sensor_noise=self.sensor_noise,
         )
+
+
+def _parse_int_tuple(spec: str) -> tuple[int, ...]:
+    return tuple(int(s.strip()) for s in spec.split(",") if s.strip())
 
 
 def parse_args() -> argparse.Namespace:
@@ -41,6 +50,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--total-timesteps", type=int, default=491_520)
     p.add_argument("--num-envs", type=int, default=8)
     p.add_argument("--num-steps", type=int, default=512)
+    p.add_argument("--num-minibatches", type=int, default=16)
+    p.add_argument("--update-epochs", type=int, default=10)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", type=str, default="auto")
     p.add_argument("--stages", type=str, default="calm_easy,calm_std")
@@ -48,27 +59,74 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--promote-sr", type=float, default=0.80)
     p.add_argument("--promote-min-eps", type=int, default=40)
     p.add_argument("--history-len", type=int, default=1)
+    p.add_argument(
+        "--history-lags",
+        type=str,
+        default="",
+        help="可选：多尺度非均匀帧延迟列表，如 0,1,2,5,10,20,40,70（默认按 history-len 连续采样）",
+    )
     p.add_argument("--domain-rand", action="store_true")
     p.add_argument("--stage-dr-scales", type=str, default="", help="可选：与 --stages 一一对应的 DR 强度列表，如 0.25,0.55,0.85,1.0")
     p.add_argument("--sensor-noise", action="store_true")
     p.add_argument("--privileged-critic", action="store_true")
+    p.add_argument("--oracle-actor", action="store_true", help="内部上界探针：Actor 与 Critic 均读取 12D 特权真值（不可部署）")
     p.add_argument("--sync-vec", action="store_true")
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--min-lr", type=float, default=3e-5)
+    p.add_argument("--lr-decay-after-final-stage", action="store_true", help="进入最终阶段后再线性衰减 LR 与熵系数")
+    p.add_argument("--critic-lr-ratio", type=float, default=1.0)
+    p.add_argument("--gamma", type=float, default=0.99)
     p.add_argument("--ent-coef", type=float, default=0.0)
+    p.add_argument("--ent-coef-end", type=float, default=None, help="可选：熵系数线性退火终值（如 0.0）")
+    p.add_argument("--target-kl", type=float, default=0.03, help="整轮 epoch 均值 KL 早停阈值（<=0 关闭）")
+    p.add_argument("--action-mean-bound-coef", type=float, default=0.0, help="轻量动作均值超 [-1,1] 二次正则系数")
+    p.add_argument("--hidden-dims", type=str, default="256,256")
+    p.add_argument("--critic-hidden-dims", type=str, default="", help="可选：独立 Critic 隐层宽度，如 512,256,128")
+    p.add_argument("--activation", type=str, default="tanh", choices=("tanh", "silu", "elu"))
+    p.add_argument("--layer-norm", action="store_true")
+    p.add_argument("--obs-norm", action="store_true")
+    p.add_argument("--huber-vloss", action="store_true")
+    p.add_argument("--huber-beta", type=float, default=1.0)
+    p.add_argument("--normalize-returns", action="store_true")
     p.add_argument("--init-log-std", type=float, default=-0.55)
     p.add_argument("--val-interval", type=int, default=0, help="可选：固定多海况验证集评估间隔（updates，0 表示沿用训练滑窗）")
+    p.add_argument("--val-min-progress", type=float, default=0.50, help="固定验证集允许锁定 best_actor.pt 的最小训练进度比例（默认 0.50）")
+    p.add_argument("--val-counts", type=str, default="", help="可选：自定义固定验证集各海况局数，如 calm:6,mild:10,moderate:20,rough:20")
+    p.add_argument("--env-cfg", type=str, default="", help="可选：自定义环境 YAML 配置路径（默认 configs/berthing_env.yaml）")
     p.add_argument("--resume-from", type=str, default="")
     return p.parse_args()
 
 
 def main() -> None:
+    from marine_visdock.algos import PPOConfig, train_ppo
+
     args = parse_args()
     stages = tuple(s.strip() for s in args.stages.split(",") if s.strip())
     stage_dr_scales = tuple(
         float(s.strip()) for s in args.stage_dr_scales.split(",") if s.strip()
     )
+    history_lags = _parse_int_tuple(args.history_lags) if args.history_lags.strip() else None
+    hidden_dims = _parse_int_tuple(args.hidden_dims)
+    critic_hidden_dims = (
+        _parse_int_tuple(args.critic_hidden_dims) if args.critic_hidden_dims.strip() else None
+    )
+    target_kl = None if args.target_kl <= 0.0 else float(args.target_kl)
     val_seed_base = 90000
+    val_sea_state_counts: tuple[tuple[str, int], ...] | None = None
+    if args.val_counts.strip():
+        parsed_counts: list[tuple[str, int]] = []
+        for item in args.val_counts.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            sea_k, cnt_s = item.split(":", 1)
+            parsed_counts.append((sea_k.strip(), int(cnt_s.strip())))
+        val_sea_state_counts = tuple(parsed_counts)
+
+    cfg_kwargs: dict[str, object] = {}
+    if val_sea_state_counts is not None:
+        cfg_kwargs["val_sea_state_counts"] = val_sea_state_counts
+
     cfg = PPOConfig(
         exp_name=args.exp_name,
         seed=args.seed,
@@ -76,40 +134,72 @@ def main() -> None:
         total_timesteps=args.total_timesteps,
         num_envs=args.num_envs,
         num_steps=args.num_steps,
-        use_privileged_critic=args.privileged_critic,
+        num_minibatches=args.num_minibatches,
+        update_epochs=args.update_epochs,
+        use_privileged_critic=args.privileged_critic or args.oracle_actor,
+        oracle_actor=args.oracle_actor,
         curriculum_stages=stages,
         stage_dr_scales=stage_dr_scales,
         promote_success_rate=args.promote_sr,
         promote_min_episodes=args.promote_min_eps,
         val_interval_updates=args.val_interval,
+        val_min_progress=args.val_min_progress,
         val_seed_base=val_seed_base,
         learning_rate=args.lr,
         min_learning_rate=args.min_lr,
+        lr_decay_after_final_stage=args.lr_decay_after_final_stage,
+        critic_lr_ratio=args.critic_lr_ratio,
+        gamma=args.gamma,
         ent_coef=args.ent_coef,
+        ent_coef_end=args.ent_coef_end,
+        target_kl=target_kl,
+        action_mean_bound_coef=args.action_mean_bound_coef,
+        hidden_dims=hidden_dims,
+        critic_hidden_dims=critic_hidden_dims,
+        activation=args.activation,
+        use_layer_norm=args.layer_norm,
+        use_obs_norm=args.obs_norm,
+        use_huber_vloss=args.huber_vloss,
+        huber_beta=args.huber_beta,
+        normalize_returns=args.normalize_returns,
         init_log_std=args.init_log_std,
         resume_from=args.resume_from,
         save_dir=str(Path(args.save_dir)),
+        **cfg_kwargs,
         extra_meta={
-            "history_len": int(args.history_len),
+            "history_len": len(history_lags) if history_lags is not None else int(args.history_len),
+            "history_lags": (
+                list(history_lags) if history_lags is not None else list(range(int(args.history_len)))
+            ),
             "single_obs_dim": 17,
             "include_ideal_thrust_obs": False,
             "domain_randomization": bool(args.domain_rand),
             "stage_dr_scales": list(stage_dr_scales),
             "sensor_noise": bool(args.sensor_noise),
             "sea_state_override": args.sea_state if args.sea_state else None,
+            "gamma": float(args.gamma),
             "ent_coef": float(args.ent_coef),
+            "ent_coef_end": args.ent_coef_end,
+            "critic_lr_ratio": float(args.critic_lr_ratio),
+            "target_kl": target_kl,
+            "action_mean_bound_coef": float(args.action_mean_bound_coef),
+            "lr_decay_after_final_stage": bool(args.lr_decay_after_final_stage),
             "stages": list(stages),
             "seed": int(args.seed),
             "val_interval_updates": int(args.val_interval),
+            "val_min_progress": float(args.val_min_progress),
             "val_seed_base": int(val_seed_base),
+            "env_cfg": args.env_cfg if args.env_cfg else "configs/berthing_env.yaml",
         },
     )
 
     factory = BerthingEnvFactory(
         history_len=args.history_len,
+        history_lags=history_lags,
         domain_rand=args.domain_rand,
         sensor_noise=args.sensor_noise,
         sea_state=args.sea_state if args.sea_state else None,
+        env_cfg_path=args.env_cfg if args.env_cfg else None,
     )
 
     summary = train_ppo(factory, cfg, use_async_vec=not args.sync_vec, verbose=True)

@@ -5,9 +5,23 @@ from __future__ import annotations
 from pathlib import Path
 import numpy as np
 import pytest
+import torch
 
-from marine_visdock.algos import PPOConfig, load_standalone_actor, train_ppo
-from marine_visdock.envs import USVBerthingEnv
+from marine_visdock import PROJECT_ROOT
+from marine_visdock.algos import (
+    ACTOR_ONLY_FORMAT,
+    ORACLE_TEACHER_FORMAT,
+    PPOConfig,
+    load_standalone_actor,
+    train_ppo,
+)
+from marine_visdock.envs import MULTISCALE_HISTORY_LAGS, USVBerthingEnv
+from marine_visdock.eval import (
+    MethodSpec,
+    ScenarioSpec,
+    resolve_actor_obs_config,
+    run_module4_benchmark,
+)
 
 
 def test_ppo_symmetric_and_asymmetric_smoke(tmp_path: Path) -> None:
@@ -138,3 +152,238 @@ def test_ppo_staged_dr_and_fixed_val_smoke(tmp_path: Path) -> None:
     assert actor.obs_dim == 17 * 4
     assert meta.get("selection") == "fixed_val"
     assert meta.get("val_episodes") == 2
+
+
+def test_ppo_val_defaults_and_min_progress_gate(tmp_path: Path) -> None:
+    """验证默认固定验证集扩容至 56 局，以及 val_min_progress 防止前半程半成品锁死 best_actor.pt。"""
+    default_cfg = PPOConfig()
+    assert sum(c for _, c in default_cfg.val_sea_state_counts) == 56
+    assert default_cfg.val_min_progress == pytest.approx(0.50)
+
+    with pytest.raises(ValueError):
+        PPOConfig(val_min_progress=-0.1)
+    with pytest.raises(ValueError):
+        PPOConfig(val_min_progress=1.2)
+
+    save_dir = tmp_path / "val_gate"
+    cfg = PPOConfig(
+        exp_name="smoke_val_gate",
+        seed=88,
+        device="cpu",
+        total_timesteps=256,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=1,
+        hidden_dims=(64, 64),
+        curriculum_stages=("calm_easy",),
+        val_interval_updates=1,
+        val_sea_state_counts=(("calm", 2),),
+        val_min_progress=0.75,
+        save_dir=str(save_dir),
+    )
+
+    def _factory(rank: int, stage: str) -> USVBerthingEnv:
+        del rank
+        return USVBerthingEnv(curriculum_stage=stage, max_episode_steps=25)
+
+    summary = train_ppo(_factory, cfg, use_async_vec=False, verbose=False)
+    vh = summary["val_history"]
+    assert len(vh) == 2
+    assert vh[0]["eligible_for_best"] is False
+    assert vh[0]["is_best"] is False
+    assert vh[1]["eligible_for_best"] is True
+    assert vh[1]["is_best"] is True
+
+    _, meta = load_standalone_actor(Path(summary["best_actor_path"]), device="cpu")
+    assert meta["global_step"] == 256
+    assert meta["val_min_progress"] == pytest.approx(0.75)
+
+
+def test_legacy_v3_v5_calm_checkpoints_backward_compat() -> None:
+    """Gate 0 核心校验：历史 calm_ppo / v3 / v5 权重在 load_standalone_actor 与 benchmark 下 100% 兼容。"""
+    candidates = [
+        ("calm_ppo", "runs/calm_ppo_baseline_v2/best_actor.pt", 19, [0], True),
+        ("v3_sym", "runs/v3_270w_sym_h8_dr/best_actor.pt", 136, list(range(8)), False),
+        ("v5_priv12", "runs/v5_fixdr_B_priv12_h8_dr_s42/last_actor.pt", 136, list(range(8)), False),
+    ]
+    methods: list[MethodSpec] = []
+    for key, rel, exp_dim, exp_lags, exp_ideal in candidates:
+        p = PROJECT_ROOT / rel
+        if not p.is_file():
+            continue
+        info = resolve_actor_obs_config(p)
+        assert info["format"] == ACTOR_ONLY_FORMAT
+        assert info["obs_dim"] == exp_dim
+        assert info["history_lags"] == exp_lags
+        assert info["include_ideal_thrust_obs"] is exp_ideal
+        assert info["activation"] == "tanh"
+        assert info["use_layer_norm"] is False
+        assert info["use_obs_norm"] is False
+        assert info["zero_privileged_verified"] is True
+
+        actor, _ = load_standalone_actor(p, device="cpu")
+        dummy = np.zeros(exp_dim, dtype=np.float32)
+        act = actor.act_deterministic(dummy, device="cpu")
+        assert act.shape == (2,) and np.all(np.isfinite(act))
+        methods.append(MethodSpec(key=key, label=key, short=key, kind="rl", actor_path=rel))
+
+    assert len(methods) >= 2, "Expected at least 2 historical checkpoints for compatibility verification."
+    mini_scen = (
+        ScenarioSpec(
+            key="calm_compat",
+            label="compat",
+            short="compat",
+            stage="calm_easy",
+            sea_state="calm",
+            domain_rand=True,
+            sensor_noise=True,
+            is_ood=False,
+            seed_offset=41000,
+        ),
+    )
+    report = run_module4_benchmark(
+        methods=methods, scenarios=mini_scen, n_episodes=1, max_workers=1, verbose=False
+    )
+    for m in methods:
+        assert report["decoupled_checks"][m.key]["zero_privileged_verified"] is True
+        ep = report["metrics"][m.key]["calm_compat"]["episodes"][0]
+        assert np.isfinite(ep["return"]) and np.isfinite(ep["final_dist_m"])
+
+
+def test_v6_p0_sym_priv12_oracle_and_decoupling_gates(tmp_path: Path) -> None:
+    """Gate 0 核心校验：P0_sym / P0_priv12 / P0_oracle 三路闭环、ObsNorm+LayerNorm+SiLU、阶段感知衰减与零特权门禁。"""
+    modes = [
+        ("p0_sym", False, False),
+        ("p0_priv12", True, False),
+        ("p0_oracle", True, True),
+    ]
+    saved_actors: dict[str, Path] = {}
+
+    for name, use_priv, is_oracle in modes:
+        save_dir = tmp_path / name
+        cfg = PPOConfig(
+            exp_name=name,
+            seed=42,
+            device="cpu",
+            total_timesteps=384,
+            num_envs=2,
+            num_steps=64,
+            num_minibatches=4,
+            update_epochs=2,
+            learning_rate=3e-4,
+            min_learning_rate=3e-5,
+            lr_decay_after_final_stage=True,
+            critic_lr_ratio=1.0,
+            gamma=0.995,
+            use_huber_vloss=True,
+            normalize_returns=True,
+            ent_coef=0.001,
+            ent_coef_end=0.0,
+            target_kl=0.025,
+            action_mean_bound_coef=0.01,
+            hidden_dims=(64, 64),
+            critic_hidden_dims=(128, 64, 32),
+            activation="silu",
+            use_layer_norm=True,
+            use_obs_norm=True,
+            use_privileged_critic=use_priv,
+            oracle_actor=is_oracle,
+            curriculum_stages=("calm_easy", "wave_mixed"),
+            stage_dr_scales=(0.25, 1.0),
+            promote_success_rate=0.0,
+            promote_min_episodes=1,
+            val_interval_updates=2,
+            val_sea_state_counts=(("calm", 1), ("rough", 1)),
+            val_min_progress=0.50,
+            save_dir=str(save_dir),
+        )
+
+        def _factory(rank: int, stage: str) -> USVBerthingEnv:
+            del rank
+            return USVBerthingEnv(
+                curriculum_stage=stage,
+                history_lags=MULTISCALE_HISTORY_LAGS,
+                domain_randomization=True,
+                sensor_noise=True,
+                max_episode_steps=20,
+            )
+
+        summary = train_ppo(_factory, cfg, use_async_vec=False, verbose=False)
+        assert summary["total_steps"] == 384
+        hist = summary["history"]
+        assert len(hist) == 3
+        # 第 1 轮处于前置阶段 calm_easy，LR 与 ent_coef 应保持恒定；进入最终阶段后开始线性衰减
+        assert hist[0]["actor_lr"] == pytest.approx(3e-4)
+        assert hist[0]["critic_lr"] == pytest.approx(3e-4)
+        assert hist[0]["ent_coef"] == pytest.approx(0.001)
+        assert hist[-1]["actor_lr"] == pytest.approx(3e-5)
+        assert hist[-1]["ent_coef"] == pytest.approx(0.0)
+        assert np.isfinite(hist[-1]["v_loss"]) and np.isfinite(hist[-1]["value_mae_raw"])
+
+        last_actor = save_dir / "last_actor.pt"
+        last_full = save_dir / "last_full.pt"
+        assert last_actor.is_file() and last_full.is_file()
+        saved_actors[name] = last_actor
+
+        # 完整训练权重必须被部署态解耦校验拒绝
+        with pytest.raises(RuntimeError):
+            resolve_actor_obs_config(last_full)
+
+        if not is_oracle:
+            info = resolve_actor_obs_config(last_actor)
+            assert info["format"] == ACTOR_ONLY_FORMAT
+            assert info["obs_dim"] == 136
+            assert info["history_lags"] == list(MULTISCALE_HISTORY_LAGS)
+            assert info["activation"] == "silu"
+            assert info["use_layer_norm"] is True
+            assert info["use_obs_norm"] is True
+            assert info["zero_privileged_verified"] is True
+
+            actor, _ = load_standalone_actor(last_actor, device="cpu")
+            assert int(actor.obs_count.item()) > 0
+            assert torch.all(torch.isfinite(actor.obs_mean))
+            assert torch.all(torch.isfinite(actor.obs_var))
+            # 确认部署推理路径与 forward 完全一致
+            x = np.linspace(-0.5, 0.5, 136, dtype=np.float32)
+            a_det = actor.act_deterministic(x, device="cpu")
+            with torch.no_grad():
+                a_fwd = torch.clamp(actor(torch.from_numpy(x).unsqueeze(0)), -1.0, 1.0)[0].numpy()
+            assert np.allclose(a_det, a_fwd, atol=1e-6)
+        else:
+            # Oracle 权重必须被默认部署入口拒绝，仅 allow_oracle=True 可加载评测
+            with pytest.raises(RuntimeError):
+                resolve_actor_obs_config(last_actor)
+            with pytest.raises(ValueError):
+                load_standalone_actor(last_actor, device="cpu")
+            info_or = resolve_actor_obs_config(last_actor, allow_oracle=True)
+            assert info_or["format"] == ORACLE_TEACHER_FORMAT
+            assert info_or["obs_dim"] == 148
+            assert info_or["oracle_priv_dim"] == 12
+            assert info_or["zero_privileged_verified"] is False
+            assert info_or["is_oracle_teacher"] is True
+
+    # 端到端验证 benchmark 引擎可直接评测新 P0_priv12（零特权）与内部 P0_oracle（显式 allow_oracle=True）
+    bench_methods = (
+        MethodSpec(key="p0_priv12", label="P0_priv12", short="P0_priv12", kind="rl", actor_path=str(saved_actors["p0_priv12"])),
+        MethodSpec(key="p0_oracle", label="P0_oracle", short="P0_oracle", kind="rl", actor_path=str(saved_actors["p0_oracle"]), allow_oracle=True),
+    )
+    bench_scens = (
+        ScenarioSpec(
+            key="rough_mini",
+            label="rough",
+            short="rough",
+            stage="wave_rough",
+            sea_state="rough",
+            domain_rand=True,
+            sensor_noise=True,
+            is_ood=False,
+            seed_offset=44000,
+        ),
+    )
+    rep = run_module4_benchmark(
+        methods=bench_methods, scenarios=bench_scens, n_episodes=1, max_workers=1, verbose=False
+    )
+    assert rep["decoupled_checks"]["p0_priv12"]["zero_privileged_verified"] is True
+    assert rep["decoupled_checks"]["p0_oracle"]["zero_privileged_verified"] is False
+    assert rep["total_episodes"] == 2
