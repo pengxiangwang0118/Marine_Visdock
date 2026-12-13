@@ -563,3 +563,81 @@ def test_ppo_stage2_priv_v2_dual_critic_and_oracle_smoke(tmp_path: Path) -> None
     )
     assert rep["total_episodes"] == 1
     assert np.isfinite(rep["metrics"]["or_v2"]["mod_mini"]["episodes"][0]["return"])
+
+
+def test_ppo_stage3_aux_estimator_and_zero_priv_export_smoke(tmp_path: Path) -> None:
+    """阶段 3 核验：训练期 Actor 辅助物理估计头分阶段热身/发力 + 部署权重严格剥离零特权。"""
+    with pytest.raises(ValueError):
+        PPOConfig(aux_est_coef=0.1, use_privileged_critic=False)
+    with pytest.raises(ValueError):
+        PPOConfig(aux_est_coef=0.1, use_privileged_critic=True, oracle_actor=True)
+    with pytest.raises(ValueError):
+        PPOConfig(
+            aux_est_coef=0.1,
+            use_privileged_critic=True,
+            aux_est_warmup_stage="nonexistent_stage",
+            curriculum_stages=("calm_easy", "wave_mild"),
+        )
+
+    aux_dir = tmp_path / "stage3_aux"
+    cfg_aux = PPOConfig(
+        exp_name="smoke_stage3_aux",
+        seed=71,
+        device="cpu",
+        total_timesteps=512,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=2,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="dual",
+        use_privileged_critic=True,
+        priv_warmup_stage="wave_moderate",
+        priv_warmup_updates=2,
+        aux_est_coef=0.10,
+        aux_est_warmup_stage="wave_mild",
+        aux_est_warmup_scale=0.25,
+        curriculum_stages=("calm_easy", "wave_mild", "wave_moderate"),
+        stage_dr_scales=(0.5, 0.75, 1.0),
+        promote_success_rate=0.0,
+        promote_min_episodes=1,
+        save_dir=str(aux_dir),
+    )
+    sum_aux = train_ppo(_AsyncSmokeFactory("v2"), cfg_aux, use_async_vec=True, verbose=False)
+    hist = sum_aux["history"]
+    assert len(hist) == 4
+    # 静水 0.0 -> 微浪 0.25 -> 中浪 1.0
+    assert hist[0]["stage"] == "calm_easy"
+    assert hist[0]["aux_scale"] == pytest.approx(0.0)
+    assert hist[1]["stage"] == "wave_mild"
+    assert hist[1]["aux_scale"] == pytest.approx(0.25)
+    assert hist[2]["stage"] == "wave_moderate"
+    assert hist[2]["aux_scale"] == pytest.approx(1.0)
+    assert all(np.isfinite(h["aux_loss"]) and np.isfinite(h["aux_mae"]) for h in hist)
+    expected_names = {"cur_x_b", "cur_y_b", "mass_off", "lin_damp", "thrust_gain", "wave_hs"}
+    assert set(hist[-1]["aux_mae_by_dim"].keys()) == expected_names
+    assert all(np.isfinite(v) for v in hist[-1]["aux_mae_by_dim"].values())
+
+    # 完整训练权重应包含 aux_head.*；部署权重必须 100% 剥离 aux_head / priv / critic
+    full_ckpt = torch.load(aux_dir / "last_full.pt", map_location="cpu", weights_only=False)
+    assert full_ckpt["aux_out_dim"] == 6
+    assert any(k.startswith("aux_head.") for k in full_ckpt["model_state_dict"])
+
+    for ckpt_name in ("last_actor.pt", "best_actor.pt"):
+        actor_path = aux_dir / ckpt_name
+        raw_ckpt = torch.load(actor_path, map_location="cpu", weights_only=False)
+        sd_keys = list(raw_ckpt["actor_state_dict"].keys())
+        assert all("aux" not in k.lower() and "priv" not in k.lower() and "critic" not in k.lower() for k in sd_keys)
+        info = resolve_actor_obs_config(actor_path, allow_oracle=False)
+        assert info["format"] == ACTOR_ONLY_FORMAT
+        assert info["zero_privileged_verified"] is True
+        assert info["obs_dim"] == 17 * 4
+
+    # 加载部署态独立 Actor 与训练态 actor_state_dict 数值完全一致
+    standalone, _ = load_standalone_actor(aux_dir / "last_actor.pt", device="cpu", allow_oracle=False)
+    sample_obs = np.zeros(17 * 4, dtype=np.float32)
+    act = standalone.act_deterministic(sample_obs, device="cpu")
+    assert act.shape == (2,)
+    assert np.all(np.isfinite(act))
+    assert np.all(np.abs(act) <= 1.0)

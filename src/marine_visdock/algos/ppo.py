@@ -249,13 +249,25 @@ class StandaloneActor(nn.Module):
         )
         self.obs_count.fill_(int(count))
 
-    def forward(self, obs: torch.Tensor) -> torch.Tensor:
+    def _prepare_input(self, obs: torch.Tensor) -> torch.Tensor:
         if self.oracle_priv_dim > 0:
             reg = self.normalize_regular_obs(obs[..., : -self.oracle_priv_dim])
-            x = torch.cat([reg, obs[..., -self.oracle_priv_dim :]], dim=-1)
-        else:
-            x = self.normalize_regular_obs(obs)
-        return self.mean_net(x)
+            return torch.cat([reg, obs[..., -self.oracle_priv_dim :]], dim=-1)
+        return self.normalize_regular_obs(obs)
+
+    def encode_features(self, obs: torch.Tensor) -> torch.Tensor:
+        """提取 Actor 末层隐表示（训练期可供辅助物理估计头复用，不增加任何部署权重）。"""
+        x = self._prepare_input(obs)
+        for layer in self.mean_net[:-1]:
+            x = layer(x)
+        return x
+
+    def forward_with_features(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        feat = self.encode_features(obs)
+        return self.mean_net[-1](feat), feat
+
+    def forward(self, obs: torch.Tensor) -> torch.Tensor:
+        return self.mean_net[-1](self.encode_features(obs))
 
     @torch.no_grad()
     def act_deterministic(self, obs_np: np.ndarray, device: torch.device | str = "cpu") -> np.ndarray:
@@ -290,6 +302,8 @@ class ActorCritic(nn.Module):
         priv_static_slice: tuple[int, int] = (0, 5),
         priv_static_noise_std: float = 0.0,
         priv_static_dropout: float = 0.0,
+        aux_out_dim: int = 0,
+        aux_hidden_dim: int = 64,
     ) -> None:
         super().__init__()
         self.obs_dim = int(obs_dim)
@@ -319,6 +333,15 @@ class ActorCritic(nn.Module):
         if self.oracle_actor and self.privileged_dim <= 0:
             raise ValueError("oracle_actor=True requires privileged_dim > 0.")
         self.actor_priv_dim = self.privileged_dim if self.oracle_actor else 0
+        self.aux_out_dim = int(aux_out_dim)
+        self.aux_hidden_dim = int(aux_hidden_dim)
+        if self.aux_out_dim < 0:
+            raise ValueError(f"aux_out_dim must be >= 0, got {self.aux_out_dim}.")
+        if self.aux_out_dim > 0:
+            if self.privileged_dim <= 0:
+                raise ValueError("aux_out_dim > 0 requires privileged_dim > 0.")
+            if self.oracle_actor:
+                raise ValueError("aux_out_dim > 0 cannot be combined with oracle_actor=True.")
 
         self.actor = StandaloneActor(
             obs_dim=self.obs_dim + self.actor_priv_dim,
@@ -333,6 +356,18 @@ class ActorCritic(nn.Module):
         self.actor_logstd = nn.Parameter(
             torch.full((1, self.act_dim), float(init_log_std), dtype=torch.float32)
         )
+        if self.aux_out_dim > 0:
+            feat_dim = self.hidden_dims[-1] if self.hidden_dims else self.actor.obs_dim
+            self.aux_head: nn.Module | None = _build_mlp(
+                feat_dim,
+                (self.aux_hidden_dim,),
+                self.aux_out_dim,
+                out_std=0.1,
+                activation=self.activation,
+                use_layer_norm=self.use_layer_norm,
+            )
+        else:
+            self.aux_head = None
         if self.critic_arch == "dual":
             self.critic: nn.Module = DualBranchCritic(
                 obs_dim=self.obs_dim,
@@ -432,6 +467,23 @@ class ActorCritic(nn.Module):
             self._critic_input(obs, privileged_obs, apply_priv_reg=apply_priv_reg)
         ).squeeze(-1)
 
+    def get_distribution_value_and_aux(
+        self,
+        obs: torch.Tensor,
+        privileged_obs: torch.Tensor | None = None,
+        *,
+        apply_priv_reg: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, Normal, torch.Tensor, torch.Tensor | None]:
+        action_mean, actor_feat = self.actor.forward_with_features(
+            self._actor_input(obs, privileged_obs)
+        )
+        clamped_logstd = torch.clamp(self.actor_logstd, -2.5, 0.5)
+        action_std = torch.exp(clamped_logstd).expand_as(action_mean)
+        probs = Normal(action_mean, action_std)
+        value = self.get_value(obs, privileged_obs, apply_priv_reg=apply_priv_reg)
+        aux_pred = self.aux_head(actor_feat) if self.aux_head is not None else None
+        return action_mean, action_std, probs, value, aux_pred
+
     def get_distribution_and_value(
         self,
         obs: torch.Tensor,
@@ -439,11 +491,9 @@ class ActorCritic(nn.Module):
         *,
         apply_priv_reg: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, Normal, torch.Tensor]:
-        action_mean = self.actor(self._actor_input(obs, privileged_obs))
-        clamped_logstd = torch.clamp(self.actor_logstd, -2.5, 0.5)
-        action_std = torch.exp(clamped_logstd).expand_as(action_mean)
-        probs = Normal(action_mean, action_std)
-        value = self.get_value(obs, privileged_obs, apply_priv_reg=apply_priv_reg)
+        action_mean, action_std, probs, value, _ = self.get_distribution_value_and_aux(
+            obs, privileged_obs, apply_priv_reg=apply_priv_reg
+        )
         return action_mean, action_std, probs, value
 
     def get_action_and_value(
@@ -574,6 +624,9 @@ class PPOConfig:
     priv_warmup_updates: int = 0
     priv_static_noise_std: float = 0.0
     priv_static_dropout: float = 0.0
+    aux_est_coef: float = 0.0
+    aux_est_warmup_stage: str = ""
+    aux_est_warmup_scale: float = 0.25
     curriculum_stages: tuple[str, ...] = ("calm_easy", "calm_std")
     stage_dr_scales: tuple[float, ...] = ()
     promote_success_rate: float = 0.78
@@ -644,6 +697,21 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
         raise ValueError(
             f"priv_static_dropout must be within [0.0, 1.0), got {cfg.priv_static_dropout}."
         )
+    if float(cfg.aux_est_coef) < 0.0:
+        raise ValueError(f"aux_est_coef must be >= 0, got {cfg.aux_est_coef}.")
+    if not (0.0 <= float(cfg.aux_est_warmup_scale) <= 1.0):
+        raise ValueError(
+            f"aux_est_warmup_scale must be within [0.0, 1.0], got {cfg.aux_est_warmup_scale}."
+        )
+    if float(cfg.aux_est_coef) > 0.0:
+        if not cfg.use_privileged_critic:
+            raise ValueError("aux_est_coef > 0 requires use_privileged_critic=True.")
+        if cfg.oracle_actor:
+            raise ValueError("aux_est_coef > 0 cannot be combined with oracle_actor=True.")
+        if cfg.aux_est_warmup_stage and cfg.aux_est_warmup_stage not in cfg.curriculum_stages:
+            raise ValueError(
+                f"aux_est_warmup_stage '{cfg.aux_est_warmup_stage}' must be in curriculum_stages {cfg.curriculum_stages}."
+            )
 
 
 def _full_checkpoint_payload(agent: ActorCritic, meta: dict[str, Any]) -> dict[str, Any]:
@@ -660,6 +728,8 @@ def _full_checkpoint_payload(agent: ActorCritic, meta: dict[str, Any]) -> dict[s
         "use_obs_norm": agent.use_obs_norm,
         "obs_norm_dim": agent.obs_norm_dim,
         "oracle_priv_dim": agent.actor_priv_dim,
+        "aux_out_dim": agent.aux_out_dim,
+        "aux_hidden_dim": agent.aux_hidden_dim,
         "model_state_dict": agent.state_dict(),
         "meta": meta,
     }
@@ -820,6 +890,31 @@ def train_ppo(
         except Exception:
             env_priv_mode = "v1"
 
+        aux_target_indices: tuple[int, ...] = ()
+        aux_target_names: tuple[str, ...] = ()
+        if cfg.aux_est_coef > 0.0 and priv_dim > 0:
+            try:
+                raw_aux_idx = envs.get_attr("aux_target_indices")[0]
+                aux_target_indices = tuple(int(i) for i in raw_aux_idx)
+            except Exception:
+                aux_target_indices = tuple(range(min(6, priv_dim)))
+            try:
+                raw_aux_names = envs.get_attr("aux_target_names")[0]
+                aux_target_names = tuple(str(n) for n in raw_aux_names)
+            except Exception:
+                aux_target_names = tuple(f"aux_{i}" for i in range(len(aux_target_indices)))
+            if len(aux_target_names) != len(aux_target_indices):
+                aux_target_names = tuple(f"aux_{i}" for i in range(len(aux_target_indices)))
+            if any(i < 0 or i >= priv_dim for i in aux_target_indices):
+                raise ValueError(
+                    f"aux_target_indices {aux_target_indices} out of bounds for priv_dim={priv_dim}."
+                )
+        aux_idx_tensor = (
+            torch.as_tensor(aux_target_indices, dtype=torch.long, device=device)
+            if aux_target_indices
+            else None
+        )
+
         agent = ActorCritic(
             obs_dim=obs_dim,
             act_dim=act_dim,
@@ -836,6 +931,7 @@ def train_ppo(
             priv_static_slice=priv_static_slice,
             priv_static_noise_std=cfg.priv_static_noise_std,
             priv_static_dropout=cfg.priv_static_dropout,
+            aux_out_dim=len(aux_target_indices),
         ).to(device)
         obs_rms = RunningMeanStd(shape=(env_single_obs_dim,)) if cfg.use_obs_norm else None
         return_rms = RunningMeanStd(shape=()) if cfg.normalize_returns else None
@@ -849,6 +945,8 @@ def train_ppo(
                 print(f"[PPO] Resumed weights from: {cfg.resume_from}", flush=True)
         # Actor 与 Critic 采用独立优化器与独立梯度裁剪，彻底避免 Critic 价值误差峰碾压 Actor 梯度
         actor_params = list(agent.actor.parameters()) + [agent.actor_logstd]
+        if agent.aux_head is not None:
+            actor_params = actor_params + list(agent.aux_head.parameters())
         critic_params = list(agent.critic.parameters())
         actor_optimizer = torch.optim.Adam(actor_params, lr=cfg.learning_rate, eps=1e-5)
         critic_optimizer = torch.optim.Adam(
@@ -906,6 +1004,11 @@ def train_ppo(
             else None
         )
         priv_warmup_start_update: int | None = None
+        aux_warmup_stage_idx: int | None = (
+            cfg.curriculum_stages.index(cfg.aux_est_warmup_stage)
+            if (agent.aux_head is not None and cfg.aux_est_warmup_stage)
+            else None
+        )
 
         if verbose:
             mode_tag = (
@@ -913,10 +1016,15 @@ def train_ppo(
                 if cfg.oracle_actor
                 else ("priv_critic" if cfg.use_privileged_critic else "sym")
             )
+            aux_tag = (
+                f" aux={cfg.aux_est_coef:g}({len(aux_target_indices)}d)"
+                if agent.aux_head is not None
+                else ""
+            )
             print(
                 f"[PPO] Start '{cfg.exp_name}' | mode={mode_tag} | device={device} | "
                 f"envs={cfg.num_envs} | updates={num_updates} ({num_updates * batch_size:,} steps) | "
-                f"actor={list(agent.hidden_dims)} critic={list(agent.critic_hidden_dims)}({agent.critic_arch},p={priv_dim}/{env_priv_mode}) "
+                f"actor={list(agent.hidden_dims)}{aux_tag} critic={list(agent.critic_hidden_dims)}({agent.critic_arch},p={priv_dim}/{env_priv_mode}) "
                 f"act={agent.activation} ln={agent.use_layer_norm} obsnorm={agent.use_obs_norm} | "
                 f"lags={env_history_lags} | stages={list(cfg.curriculum_stages)}",
                 flush=True,
@@ -972,6 +1080,17 @@ def train_ppo(
             else:
                 priv_gate = 1.0
             agent.set_priv_gate(priv_gate)
+
+            if agent.aux_head is None:
+                aux_scale = 0.0
+            elif aux_warmup_stage_idx is None:
+                aux_scale = 1.0
+            elif stage_idx < aux_warmup_stage_idx:
+                aux_scale = 0.0
+            elif stage_idx == aux_warmup_stage_idx:
+                aux_scale = float(cfg.aux_est_warmup_scale)
+            else:
+                aux_scale = 1.0
 
             # ---------- 1. 收集 Rollout 轨迹 ----------
             rollout_obs_frames: list[np.ndarray] = []
@@ -1095,6 +1214,12 @@ def train_ppo(
             sum_approx_kl = 0.0
             sum_clip_frac = 0.0
             sum_mean_out = 0.0
+            sum_aux_loss = 0.0
+            sum_aux_mae_vec = (
+                torch.zeros(len(aux_target_indices), dtype=torch.float32, device=device)
+                if aux_idx_tensor is not None
+                else None
+            )
             total_samples_seen = 0
             epochs_run = 0
             kl_stopped = False
@@ -1107,8 +1232,10 @@ def train_ppo(
                     mb_inds = b_inds[start : start + minibatch_size]
                     mb_n = len(mb_inds)
                     mb_priv = b_priv[mb_inds] if b_priv is not None else None
-                    action_mean, _, probs, newvalue = agent.get_distribution_and_value(
-                        b_obs[mb_inds], mb_priv, apply_priv_reg=True
+                    action_mean, _, probs, newvalue, aux_pred = (
+                        agent.get_distribution_value_and_aux(
+                            b_obs[mb_inds], mb_priv, apply_priv_reg=True
+                        )
                     )
                     newlogprob = probs.log_prob(b_actions[mb_inds]).sum(dim=-1)
                     entropy = probs.entropy().sum(dim=-1)
@@ -1149,6 +1276,22 @@ def train_ppo(
                     else:
                         bound_loss = action_mean.new_tensor(0.0)
                     actor_loss = pg_loss - ent_now * entropy_loss + cfg.action_mean_bound_coef * bound_loss
+                    if (
+                        aux_pred is not None
+                        and mb_priv is not None
+                        and aux_idx_tensor is not None
+                        and sum_aux_mae_vec is not None
+                    ):
+                        aux_target = mb_priv[:, aux_idx_tensor]
+                        if aux_scale > 0.0:
+                            aux_loss = F.smooth_l1_loss(aux_pred, aux_target, beta=0.5)
+                            actor_loss = actor_loss + (cfg.aux_est_coef * aux_scale) * aux_loss
+                        else:
+                            with torch.no_grad():
+                                aux_loss = F.smooth_l1_loss(aux_pred, aux_target, beta=0.5)
+                        with torch.no_grad():
+                            sum_aux_loss += float(aux_loss.detach().item()) * mb_n
+                            sum_aux_mae_vec += (aux_pred.detach() - aux_target).abs().sum(dim=0)
                     critic_loss = cfg.vf_coef * v_loss
 
                     actor_optimizer.zero_grad()
@@ -1191,6 +1334,18 @@ def train_ppo(
             last_approx_kl = sum_approx_kl / denom
             last_clip_frac = sum_clip_frac / denom
             last_mean_out = sum_mean_out / denom
+            if sum_aux_mae_vec is not None:
+                last_aux_loss = sum_aux_loss / denom
+                aux_mae_arr = (sum_aux_mae_vec / denom).detach().cpu().numpy()
+                last_aux_mae = float(np.mean(aux_mae_arr))
+                last_aux_mae_by_dim = {
+                    name: round(float(val), 4)
+                    for name, val in zip(aux_target_names, aux_mae_arr)
+                }
+            else:
+                last_aux_loss = 0.0
+                last_aux_mae = 0.0
+                last_aux_mae_by_dim = {}
 
             # ---------- 4. 课程学习晋级检查与日志记录 ----------
             y_pred_np = b_values.detach().cpu().numpy()
@@ -1231,6 +1386,12 @@ def train_ppo(
             writer.add_scalar("charts/action_std", cur_std, global_step)
             writer.add_scalar("charts/mean_out_frac", last_mean_out, global_step)
             writer.add_scalar("charts/priv_gate", priv_gate, global_step)
+            if sum_aux_mae_vec is not None:
+                writer.add_scalar("losses/aux_loss", last_aux_loss, global_step)
+                writer.add_scalar("charts/aux_mae", last_aux_mae, global_step)
+                writer.add_scalar("charts/aux_scale", aux_scale, global_step)
+                for aux_k, aux_v in last_aux_mae_by_dim.items():
+                    writer.add_scalar(f"aux_mae/{aux_k}", aux_v, global_step)
 
             record = {
                 "update": update,
@@ -1263,6 +1424,11 @@ def train_ppo(
                 "action_std": cur_std,
                 "sps": sps,
             }
+            if sum_aux_mae_vec is not None:
+                record["aux_scale"] = float(aux_scale)
+                record["aux_loss"] = float(last_aux_loss)
+                record["aux_mae"] = float(last_aux_mae)
+                record["aux_mae_by_dim"] = last_aux_mae_by_dim
             history.append(record)
 
             base_env_meta = {
@@ -1275,6 +1441,8 @@ def train_ppo(
                 "oracle_actor": cfg.oracle_actor,
                 "privileged_obs_mode": env_priv_mode,
                 "critic_arch": agent.critic_arch,
+                "aux_est_coef": float(cfg.aux_est_coef),
+                "aux_target_names": list(aux_target_names),
             }
 
             if cfg.val_interval_updates <= 0:
@@ -1302,12 +1470,17 @@ def train_ppo(
 
             if verbose and (update == 1 or update % cfg.log_interval_updates == 0 or update == num_updates):
                 gate_info = f" | gate={priv_gate:.2f}" if priv_warmup_stage_idx is not None else ""
+                aux_info = (
+                    f" | aux={last_aux_mae:.3f}(s={aux_scale:.2f})"
+                    if sum_aux_mae_vec is not None
+                    else ""
+                )
                 print(
                     f"[Upd {update:3d}/{num_updates} | step {global_step:7d} | {current_stage:13s}] "
                     f"ret={mean_ret:6.2f} | succ={succ_rate*100:5.1f}% | crash={crash_rate*100:4.1f}% | "
                     f"dist={mean_dist:4.2f}m | vloss={last_v_loss:5.3f}(mae={last_v_mae_raw:4.2f}) | "
                     f"ev={explained_var:5.2f} | std={cur_std:.2f} | kl={last_approx_kl:.4f}(ep={epochs_run}) | "
-                    f"lr={lr_now:.1e}{gate_info} | sps={sps}",
+                    f"lr={lr_now:.1e}{gate_info}{aux_info} | sps={sps}",
                     flush=True,
                 )
 
@@ -1434,6 +1607,8 @@ def train_ppo(
             "oracle_actor": cfg.oracle_actor,
             "privileged_obs_mode": env_priv_mode,
             "critic_arch": agent.critic_arch,
+            "aux_est_coef": float(cfg.aux_est_coef),
+            "aux_target_names": list(aux_target_names),
             "exp_name": cfg.exp_name,
             "stage": current_stage,
             "global_step": global_step,

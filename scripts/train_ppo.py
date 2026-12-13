@@ -84,6 +84,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--priv-warmup-updates", type=int, default=0, help="可选：进入 priv-warmup-stage 后从 0 线性放开到 1 的更新轮数")
     p.add_argument("--priv-static-noise-std", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌注入的高斯抖动标准差")
     p.add_argument("--priv-static-dropout", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌的随机通道遮罩比例")
+    p.add_argument("--aux-est-coef", type=float, default=0.0, help="可选：训练期 Actor 辅助物理估计头权重（0 关闭；导出部署权重自动剥离）")
+    p.add_argument("--aux-est-warmup-stage", type=str, default="wave_mild", help="可选：辅助物理估计头开始低权重热身的课程阶段（空字符串表示全程全权重）")
+    p.add_argument("--aux-est-warmup-scale", type=float, default=0.25, help="可选：热身阶段内辅助估计头权重倍率（进入下一阶段后恢复 1.0）")
     p.add_argument("--sync-vec", action="store_true")
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--min-lr", type=float, default=3e-5)
@@ -163,6 +166,9 @@ def main() -> None:
         priv_warmup_updates=args.priv_warmup_updates,
         priv_static_noise_std=args.priv_static_noise_std,
         priv_static_dropout=args.priv_static_dropout,
+        aux_est_coef=args.aux_est_coef,
+        aux_est_warmup_stage=args.aux_est_warmup_stage.strip() if args.aux_est_coef > 0.0 else "",
+        aux_est_warmup_scale=args.aux_est_warmup_scale,
         curriculum_stages=stages,
         stage_dr_scales=stage_dr_scales,
         promote_success_rate=args.promote_sr,
@@ -222,6 +228,11 @@ def main() -> None:
             "priv_static_dropout": float(args.priv_static_dropout),
             "privileged_obs_mode": args.privileged_obs_mode,
             "critic_arch": args.critic_arch,
+            "aux_est_coef": float(args.aux_est_coef),
+            "aux_est_warmup_stage": (
+                args.aux_est_warmup_stage.strip() if args.aux_est_coef > 0.0 else None
+            ),
+            "aux_est_warmup_scale": float(args.aux_est_warmup_scale),
         },
     )
 

@@ -254,9 +254,11 @@ def resolve_actor_obs_config(
         )
 
     sd = ckpt.get("actor_state_dict", {})
-    has_priv_key = any("critic" in k.lower() or "priv" in k.lower() for k in sd.keys())
+    has_priv_key = any(
+        "critic" in k.lower() or "priv" in k.lower() or "aux" in k.lower() for k in sd.keys()
+    )
     if has_priv_key:
-        raise RuntimeError(f"Decoupling violation: critic/priv key found in {actor_path}")
+        raise RuntimeError(f"Decoupling violation: critic/priv/aux key found in {actor_path}")
 
     actor, meta = load_standalone_actor(actor_path, device="cpu", allow_oracle=allow_oracle)
     obs_dim = int(actor.obs_dim)
