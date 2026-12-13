@@ -260,6 +260,27 @@ def resolve_actor_obs_config(
     if has_priv_key:
         raise RuntimeError(f"Decoupling violation: critic/priv/aux key found in {actor_path}")
 
+    # 若包含部署态显式常规观测物理估计子网，在加载权重前先严格核验其输入维数等于纯常规传感器维数且非 Oracle
+    ckpt_est_dim = int(ckpt.get("est_out_dim", 0))
+    has_est_keys = any(k.startswith("obs_estimator.") for k in sd.keys())
+    if has_est_keys or ckpt_est_dim > 0:
+        ckpt_obs_dim = int(ckpt.get("obs_dim", 0))
+        ckpt_oracle_dim = int(ckpt.get("oracle_priv_dim", 0))
+        if is_oracle or ckpt_oracle_dim > 0 or ckpt_est_dim <= 0 or not has_est_keys:
+            raise RuntimeError(
+                f"Decoupling violation: invalid obs_estimator configuration in {actor_path}"
+            )
+        est_w = sd.get("obs_estimator.0.weight")
+        mean_w = sd.get("mean_net.0.weight")
+        if est_w is None or int(est_w.shape[1]) != ckpt_obs_dim:
+            raise RuntimeError(
+                f"Decoupling violation: obs_estimator input dim mismatch in {actor_path}"
+            )
+        if mean_w is None or int(mean_w.shape[1]) != ckpt_obs_dim + ckpt_est_dim:
+            raise RuntimeError(
+                f"Decoupling violation: mean_net input dim mismatch with obs_estimator in {actor_path}"
+            )
+
     actor, meta = load_standalone_actor(actor_path, device="cpu", allow_oracle=allow_oracle)
     obs_dim = int(actor.obs_dim)
     oracle_priv_dim = int(actor.oracle_priv_dim)
@@ -289,6 +310,7 @@ def resolve_actor_obs_config(
         "obs_dim": obs_dim,
         "regular_obs_dim": reg_obs_dim,
         "oracle_priv_dim": oracle_priv_dim,
+        "explicit_est_dim": int(actor.est_out_dim),
         "is_oracle_teacher": is_oracle,
         "privileged_obs_mode": str(meta.get("privileged_obs_mode", "v1")),
         "single_obs_dim": single_obs_dim,

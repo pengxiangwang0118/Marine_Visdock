@@ -19,6 +19,7 @@ class BerthingEnvFactory:
         sea_state: str | None = None,
         env_cfg_path: str | None = None,
         privileged_obs_mode: str = "v1",
+        aux_target_mode: str = "default",
     ) -> None:
         self.history_len = int(history_len)
         self.history_lags = tuple(int(x) for x in history_lags) if history_lags is not None else None
@@ -27,6 +28,7 @@ class BerthingEnvFactory:
         self.sea_state = sea_state
         self.env_cfg_path = env_cfg_path
         self.privileged_obs_mode = str(privileged_obs_mode)
+        self.aux_target_mode = str(aux_target_mode)
 
     def __call__(self, rank: int, stage: str) -> USVBerthingEnv:
         del rank
@@ -39,6 +41,7 @@ class BerthingEnvFactory:
             domain_randomization=self.domain_rand,
             sensor_noise=self.sensor_noise,
             privileged_obs_mode=self.privileged_obs_mode,
+            aux_target_mode=self.aux_target_mode,
         )
 
 
@@ -84,7 +87,22 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--priv-warmup-updates", type=int, default=0, help="可选：进入 priv-warmup-stage 后从 0 线性放开到 1 的更新轮数")
     p.add_argument("--priv-static-noise-std", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌注入的高斯抖动标准差")
     p.add_argument("--priv-static-dropout", type=float, default=0.0, help="可选：训练期对 Critic 静态船体底牌的随机通道遮罩比例")
-    p.add_argument("--aux-est-coef", type=float, default=0.0, help="可选：训练期 Actor 辅助物理估计头权重（0 关闭；导出部署权重自动剥离）")
+    p.add_argument("--aux-est-coef", type=float, default=0.0, help="可选：训练期 Actor 辅助物理估计权重（0 关闭；implicit 导出剥离，explicit 导出纯常规观测估计子网）")
+    p.add_argument(
+        "--aux-mode",
+        type=str,
+        default="implicit",
+        choices=("implicit", "explicit"),
+        help="物理估计形态：implicit=挂在末层隐特征且部署剥离；explicit=独立纯常规观测估计子网并 stop_grad 拼给策略（零特权部署）",
+    )
+    p.add_argument(
+        "--aux-target-mode",
+        type=str,
+        default="default",
+        choices=("default", "pure6", "pure9"),
+        help="物理估计监督目标集：default=原6维，pure6=净化6维(海流+质量+推力增益+左右真实推力)，pure9=pure6+去噪速度(u,v,r)",
+    )
+    p.add_argument("--est-lr-ratio", type=float, default=0.5, help="explicit 显式常规观测估计子网相对 Actor LR 的学习率倍率")
     p.add_argument("--aux-est-warmup-stage", type=str, default="", help="可选：辅助物理估计头开始低权重热身的课程阶段（默认空字符串表示全程全权重，与 PPOConfig 一致）")
     p.add_argument("--aux-est-warmup-scale", type=float, default=0.25, help="可选：热身阶段内辅助估计头权重倍率（进入下一阶段后恢复 1.0）")
     p.add_argument(
@@ -108,8 +126,8 @@ def parse_args() -> argparse.Namespace:
         "--critic-arch",
         type=str,
         default="concat",
-        choices=("concat", "dual"),
-        help="Critic 结构：concat=直接拼接，dual=观测与特权双路独立编码后融合",
+        choices=("concat", "dual", "residual"),
+        help="Critic 结构：concat=直接拼接，dual=双路独立编码融合，residual=对称主路+零初始化特权残差",
     )
     p.add_argument("--activation", type=str, default="tanh", choices=("tanh", "silu", "elu"))
     p.add_argument("--layer-norm", action="store_true")
@@ -172,11 +190,9 @@ def main() -> None:
         priv_static_noise_std=args.priv_static_noise_std,
         priv_static_dropout=args.priv_static_dropout,
         aux_est_coef=args.aux_est_coef,
-        aux_est_warmup_stage=(
-            args.aux_est_warmup_stage.strip()
-            if (args.aux_est_coef > 0.0 and not args.aux_sync_priv_gate)
-            else ""
-        ),
+        aux_mode=args.aux_mode,
+        est_lr_ratio=args.est_lr_ratio,
+        aux_est_warmup_stage=args.aux_est_warmup_stage.strip(),
         aux_est_warmup_scale=args.aux_est_warmup_scale,
         aux_sync_priv_gate=args.aux_sync_priv_gate,
         curriculum_stages=stages,
@@ -239,9 +255,12 @@ def main() -> None:
             "privileged_obs_mode": args.privileged_obs_mode,
             "critic_arch": args.critic_arch,
             "aux_est_coef": float(args.aux_est_coef),
+            "aux_mode": args.aux_mode,
+            "aux_target_mode": args.aux_target_mode,
+            "est_lr_ratio": float(args.est_lr_ratio),
             "aux_est_warmup_stage": (
                 args.aux_est_warmup_stage.strip()
-                if (args.aux_est_coef > 0.0 and not args.aux_sync_priv_gate)
+                if (args.aux_est_coef > 0.0 and args.aux_mode == "implicit" and not args.aux_sync_priv_gate)
                 else None
             ),
             "aux_est_warmup_scale": float(args.aux_est_warmup_scale),
@@ -257,6 +276,7 @@ def main() -> None:
         sea_state=args.sea_state if args.sea_state else None,
         env_cfg_path=args.env_cfg if args.env_cfg else None,
         privileged_obs_mode=args.privileged_obs_mode,
+        aux_target_mode=args.aux_target_mode,
     )
 
     summary = train_ppo(factory, cfg, use_async_vec=not args.sync_vec, verbose=True)

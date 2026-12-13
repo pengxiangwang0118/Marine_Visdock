@@ -43,6 +43,7 @@ LEGACY_THRUST_OBS_DIM = 19
 PRIVILEGED_OBS_DIM = 12
 PRIVILEGED_OBS_V2_DIM = 35
 VALID_PRIVILEGED_OBS_MODES: tuple[str, ...] = ("v1", "v2")
+VALID_AUX_TARGET_MODES: tuple[str, ...] = ("default", "pure6", "pure9")
 MULTISCALE_HISTORY_LAGS: tuple[int, ...] = (0, 1, 2, 5, 10, 20, 40, 70)
 
 
@@ -94,6 +95,7 @@ class USVBerthingEnv(gym.Env):
         sensor_noise: bool | None = None,
         include_ideal_thrust_obs: bool | None = None,
         privileged_obs_mode: str = "v1",
+        aux_target_mode: str = "default",
         history_len: int | None = None,
         history_lags: tuple[int, ...] | list[int] | None = None,
         max_episode_steps: int | None = None,
@@ -156,6 +158,16 @@ class USVBerthingEnv(gym.Env):
                 f"Unknown privileged_obs_mode '{privileged_obs_mode}'. Valid: {VALID_PRIVILEGED_OBS_MODES}"
             )
         self.privileged_obs_mode = priv_mode
+        aux_t_mode = str(aux_target_mode).lower().strip()
+        if aux_t_mode not in VALID_AUX_TARGET_MODES:
+            raise ValueError(
+                f"Unknown aux_target_mode '{aux_target_mode}'. Valid: {VALID_AUX_TARGET_MODES}"
+            )
+        if aux_t_mode != "default" and self.privileged_obs_mode != "v2":
+            raise ValueError(
+                f"aux_target_mode='{aux_t_mode}' requires privileged_obs_mode='v2', got '{self.privileged_obs_mode}'."
+            )
+        self.aux_target_mode = aux_t_mode
         self.guide_y_scale = float(env_sec.get("guide_y_scale", 1.6))
         self.disturbance_fn = disturbance_fn
 
@@ -225,15 +237,39 @@ class USVBerthingEnv(gym.Env):
         if self.privileged_obs_mode == "v2":
             self.privileged_obs_dim = PRIVILEGED_OBS_V2_DIM
             self.privileged_static_slice: tuple[int, int] = (18, 27)
-            self.aux_target_indices: tuple[int, ...] = (27, 28, 18, 21, 25, 29)
-            self.aux_target_names: tuple[str, ...] = (
-                "cur_x_b",
-                "cur_y_b",
-                "mass_off",
-                "lin_damp",
-                "thrust_gain",
-                "wave_hs",
-            )
+            if self.aux_target_mode == "pure6":
+                self.aux_target_indices: tuple[int, ...] = (27, 28, 18, 25, 33, 34)
+                self.aux_target_names: tuple[str, ...] = (
+                    "cur_x_b",
+                    "cur_y_b",
+                    "mass_off",
+                    "thrust_gain",
+                    "true_thrust_l",
+                    "true_thrust_r",
+                )
+            elif self.aux_target_mode == "pure9":
+                self.aux_target_indices = (27, 28, 18, 25, 33, 34, 9, 10, 14)
+                self.aux_target_names = (
+                    "cur_x_b",
+                    "cur_y_b",
+                    "mass_off",
+                    "thrust_gain",
+                    "true_thrust_l",
+                    "true_thrust_r",
+                    "true_u",
+                    "true_v",
+                    "true_r",
+                )
+            else:
+                self.aux_target_indices = (27, 28, 18, 21, 25, 29)
+                self.aux_target_names = (
+                    "cur_x_b",
+                    "cur_y_b",
+                    "mass_off",
+                    "lin_damp",
+                    "thrust_gain",
+                    "wave_hs",
+                )
         else:
             self.privileged_obs_dim = PRIVILEGED_OBS_DIM
             self.privileged_static_slice = (0, 5)

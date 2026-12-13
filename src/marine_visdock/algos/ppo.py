@@ -187,8 +187,74 @@ class DualBranchCritic(nn.Module):
         return self.fusion_head(torch.cat([obs_feat, priv_feat], dim=-1))
 
 
+class ResidualCritic(nn.Module):
+    """残差特权 Critic：V(obs, priv) = V_obs(obs) + priv_gate * delta_V(sg(obs_feat), priv_feat)。
+
+    主路 obs_critic 与对称 Critic 结构/初始化完全一致，priv_gate == 0 时数学与梯度逐比特等价；
+    残差支路在独立 RNG 作用域构建且末层零初始化，开启特权后平滑修正不可观测物理引起的价值残差。
+    """
+
+    def __init__(
+        self,
+        obs_dim: int,
+        privileged_dim: int,
+        critic_hidden_dims: tuple[int, ...] = (512, 256, 128),
+        activation: str = "tanh",
+        use_layer_norm: bool = False,
+    ) -> None:
+        super().__init__()
+        self.obs_critic = _build_mlp(
+            obs_dim,
+            critic_hidden_dims,
+            1,
+            out_std=1.0,
+            activation=activation,
+            use_layer_norm=use_layer_norm,
+        )
+        h_first = int(critic_hidden_dims[0]) if critic_hidden_dims else 256
+        obs_feat_dim = int(critic_hidden_dims[-1]) if critic_hidden_dims else int(obs_dim)
+        priv_h1 = min(128, max(32, h_first // 4))
+        priv_out = min(64, max(16, obs_feat_dim // 2))
+        res_hidden = min(128, max(32, obs_feat_dim))
+
+        self.obs_feat_dim = obs_feat_dim
+        self.priv_out_dim = priv_out
+        with torch.random.fork_rng(devices=[]):
+            self.priv_encoder = _build_encoder(
+                privileged_dim,
+                (priv_h1, priv_out),
+                activation=activation,
+                use_layer_norm=use_layer_norm,
+            )
+            self.res_head = _build_mlp(
+                obs_feat_dim + priv_out,
+                (res_hidden,),
+                1,
+                out_std=1.0,
+                activation=activation,
+                use_layer_norm=use_layer_norm,
+            )
+            last_lin = self.res_head[-1]
+            assert isinstance(last_lin, nn.Linear)
+            nn.init.zeros_(last_lin.weight)
+            nn.init.zeros_(last_lin.bias)
+
+    def forward(
+        self, obs: torch.Tensor, priv: torch.Tensor, *, priv_gate: float = 1.0
+    ) -> torch.Tensor:
+        obs_feat = obs
+        for layer in self.obs_critic[:-1]:
+            obs_feat = layer(obs_feat)
+        base_val = self.obs_critic[-1](obs_feat)
+        if priv_gate <= 0.0:
+            return base_val
+        priv_feat = self.priv_encoder(priv)
+        delta_val = self.res_head(torch.cat([obs_feat.detach(), priv_feat], dim=-1))
+        return base_val + float(priv_gate) * delta_val
+
+
 class StandaloneActor(nn.Module):
-    """部署态独立 Actor 策略网络：不含任何 Critic 与特权通道，仅依赖常规传感器观测。"""
+    """部署态独立 Actor 策略网络：不含任何 Critic 与特权通道，仅依赖常规传感器观测（可选内置纯常规观测显式物理估计子网）。"""
 
     def __init__(
         self,
@@ -200,6 +266,9 @@ class StandaloneActor(nn.Module):
         use_obs_norm: bool = False,
         obs_norm_dim: int = 17,
         oracle_priv_dim: int = 0,
+        est_out_dim: int = 0,
+        est_hidden_dims: tuple[int, ...] = (128, 64),
+        est_clip: float = 3.0,
     ) -> None:
         super().__init__()
         self.obs_dim = int(obs_dim)
@@ -210,14 +279,42 @@ class StandaloneActor(nn.Module):
         self.use_obs_norm = bool(use_obs_norm)
         self.obs_norm_dim = int(obs_norm_dim)
         self.oracle_priv_dim = int(oracle_priv_dim)
+        self.est_out_dim = int(est_out_dim)
+        self.est_hidden_dims = tuple(int(h) for h in est_hidden_dims)
+        self.est_clip = float(est_clip)
+        if self.est_out_dim < 0:
+            raise ValueError(f"est_out_dim must be >= 0, got {self.est_out_dim}.")
+        if self.est_out_dim > 0 and self.oracle_priv_dim > 0:
+            raise ValueError("Explicit obs_estimator cannot be combined with oracle_priv_dim > 0.")
+
+        policy_in_dim = self.obs_dim + self.est_out_dim
         self.mean_net = _build_mlp(
-            self.obs_dim,
+            policy_in_dim,
             self.hidden_dims,
             self.act_dim,
             out_std=0.01,
             activation=self.activation,
             use_layer_norm=self.use_layer_norm,
         )
+        if self.est_out_dim > 0:
+            first_lin = self.mean_net[0]
+            assert isinstance(first_lin, nn.Linear)
+            first_std = float(np.sqrt(2.0)) if self.hidden_dims else 0.01
+            with torch.no_grad():
+                nn.init.orthogonal_(first_lin.weight[:, : self.obs_dim], first_std)
+                nn.init.zeros_(first_lin.weight[:, self.obs_dim :])
+                nn.init.zeros_(first_lin.bias)
+            with torch.random.fork_rng(devices=[]):
+                self.obs_estimator: nn.Module | None = _build_mlp(
+                    self.obs_dim,
+                    self.est_hidden_dims,
+                    self.est_out_dim,
+                    out_std=0.05,
+                    activation=self.activation,
+                    use_layer_norm=self.use_layer_norm,
+                )
+        else:
+            self.obs_estimator = None
         if self.use_obs_norm:
             self.register_buffer("obs_mean", torch.zeros(self.obs_norm_dim, dtype=torch.float32))
             self.register_buffer("obs_var", torch.ones(self.obs_norm_dim, dtype=torch.float32))
@@ -255,19 +352,37 @@ class StandaloneActor(nn.Module):
             return torch.cat([reg, obs[..., -self.oracle_priv_dim :]], dim=-1)
         return self.normalize_regular_obs(obs)
 
-    def encode_features(self, obs: torch.Tensor) -> torch.Tensor:
-        """提取 Actor 末层隐表示（训练期可供辅助物理估计头复用，不增加任何部署权重）。"""
+    def _build_policy_input(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
         x = self._prepare_input(obs)
+        est_pred: torch.Tensor | None = None
+        if self.obs_estimator is not None:
+            est_pred = self.obs_estimator(x)
+            est_in = torch.clamp(est_pred.detach(), -self.est_clip, self.est_clip)
+            x = torch.cat([x, est_in], dim=-1)
+        return x, est_pred
+
+    def encode_features(self, obs: torch.Tensor) -> torch.Tensor:
+        """提取 Actor 末层隐表示（训练期可供隐式辅助物理估计头复用，不增加任何部署权重）。"""
+        x, _ = self._build_policy_input(obs)
         for layer in self.mean_net[:-1]:
             x = layer(x)
         return x
 
+    def forward_with_features_and_est(
+        self, obs: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        x, est_pred = self._build_policy_input(obs)
+        for layer in self.mean_net[:-1]:
+            x = layer(x)
+        return self.mean_net[-1](x), x, est_pred
+
     def forward_with_features(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        feat = self.encode_features(obs)
-        return self.mean_net[-1](feat), feat
+        mean, feat, _ = self.forward_with_features_and_est(obs)
+        return mean, feat
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
-        return self.mean_net[-1](self.encode_features(obs))
+        mean, _, _ = self.forward_with_features_and_est(obs)
+        return mean
 
     @torch.no_grad()
     def act_deterministic(self, obs_np: np.ndarray, device: torch.device | str = "cpu") -> np.ndarray:
@@ -304,6 +419,8 @@ class ActorCritic(nn.Module):
         priv_static_dropout: float = 0.0,
         aux_out_dim: int = 0,
         aux_hidden_dim: int = 64,
+        aux_mode: str = "implicit",
+        est_hidden_dims: tuple[int, ...] = (128, 64),
     ) -> None:
         super().__init__()
         self.obs_dim = int(obs_dim)
@@ -316,10 +433,12 @@ class ActorCritic(nn.Module):
             else self.hidden_dims
         )
         self.critic_arch = str(critic_arch).lower().strip()
-        if self.critic_arch not in ("concat", "dual"):
-            raise ValueError(f"Unsupported critic_arch '{critic_arch}'. Choose from ('concat', 'dual').")
-        if self.critic_arch == "dual" and self.privileged_dim <= 0:
-            raise ValueError("critic_arch='dual' requires privileged_dim > 0.")
+        if self.critic_arch not in ("concat", "dual", "residual"):
+            raise ValueError(
+                f"Unsupported critic_arch '{critic_arch}'. Choose from ('concat', 'dual', 'residual')."
+            )
+        if self.critic_arch in ("dual", "residual") and self.privileged_dim <= 0:
+            raise ValueError(f"critic_arch='{self.critic_arch}' requires privileged_dim > 0.")
         self.activation = str(activation).lower()
         self.use_layer_norm = bool(use_layer_norm)
         self.use_obs_norm = bool(use_obs_norm)
@@ -335,6 +454,11 @@ class ActorCritic(nn.Module):
         self.actor_priv_dim = self.privileged_dim if self.oracle_actor else 0
         self.aux_out_dim = int(aux_out_dim)
         self.aux_hidden_dim = int(aux_hidden_dim)
+        self.aux_mode = str(aux_mode).lower().strip()
+        if self.aux_mode not in ("implicit", "explicit"):
+            raise ValueError(
+                f"Unsupported aux_mode '{aux_mode}'. Choose from ('implicit', 'explicit')."
+            )
         if self.aux_out_dim < 0:
             raise ValueError(f"aux_out_dim must be >= 0, got {self.aux_out_dim}.")
         if self.aux_out_dim > 0:
@@ -342,6 +466,7 @@ class ActorCritic(nn.Module):
                 raise ValueError("aux_out_dim > 0 requires privileged_dim > 0.")
             if self.oracle_actor:
                 raise ValueError("aux_out_dim > 0 cannot be combined with oracle_actor=True.")
+        explicit_est_dim = self.aux_out_dim if (self.aux_out_dim > 0 and self.aux_mode == "explicit") else 0
 
         self.actor = StandaloneActor(
             obs_dim=self.obs_dim + self.actor_priv_dim,
@@ -352,12 +477,22 @@ class ActorCritic(nn.Module):
             use_obs_norm=self.use_obs_norm,
             obs_norm_dim=self.obs_norm_dim,
             oracle_priv_dim=self.actor_priv_dim,
+            est_out_dim=explicit_est_dim,
+            est_hidden_dims=est_hidden_dims,
         )
         self.actor_logstd = nn.Parameter(
             torch.full((1, self.act_dim), float(init_log_std), dtype=torch.float32)
         )
         if self.critic_arch == "dual":
             self.critic: nn.Module = DualBranchCritic(
+                obs_dim=self.obs_dim,
+                privileged_dim=self.privileged_dim,
+                critic_hidden_dims=self.critic_hidden_dims,
+                activation=self.activation,
+                use_layer_norm=self.use_layer_norm,
+            )
+        elif self.critic_arch == "residual":
+            self.critic = ResidualCritic(
                 obs_dim=self.obs_dim,
                 privileged_dim=self.privileged_dim,
                 critic_hidden_dims=self.critic_hidden_dims,
@@ -374,8 +509,8 @@ class ActorCritic(nn.Module):
                 activation=self.activation,
                 use_layer_norm=self.use_layer_norm,
             )
-        # 在独立 RNG 作用域内构建 aux_head，保证对照实验中 actor/critic 初始权重与后续采样随机流严格对齐
-        if self.aux_out_dim > 0:
+        # 在独立 RNG 作用域内构建隐式 aux_head，保证对照实验中 actor/critic 初始权重与后续采样随机流严格对齐
+        if self.aux_out_dim > 0 and self.aux_mode == "implicit":
             feat_dim = self.hidden_dims[-1] if self.hidden_dims else self.actor.obs_dim
             with torch.random.fork_rng(devices=[]):
                 self.aux_head: nn.Module | None = _build_mlp(
@@ -455,9 +590,11 @@ class ActorCritic(nn.Module):
         *,
         apply_priv_reg: bool = False,
     ) -> torch.Tensor:
-        if self.critic_arch == "dual":
+        if self.critic_arch in ("dual", "residual"):
             if privileged_obs is None:
-                raise ValueError("DualBranchCritic requires privileged_obs when privileged_dim > 0.")
+                raise ValueError(
+                    f"critic_arch='{self.critic_arch}' requires privileged_obs when privileged_dim > 0."
+                )
             norm_obs = self.actor.normalize_regular_obs(obs)
             priv_reg = (
                 self._regularize_critic_priv(privileged_obs, apply_priv_reg=apply_priv_reg)
@@ -476,14 +613,17 @@ class ActorCritic(nn.Module):
         *,
         apply_priv_reg: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, Normal, torch.Tensor, torch.Tensor | None]:
-        action_mean, actor_feat = self.actor.forward_with_features(
+        action_mean, actor_feat, est_pred = self.actor.forward_with_features_and_est(
             self._actor_input(obs, privileged_obs)
         )
         clamped_logstd = torch.clamp(self.actor_logstd, -2.5, 0.5)
         action_std = torch.exp(clamped_logstd).expand_as(action_mean)
         probs = Normal(action_mean, action_std)
         value = self.get_value(obs, privileged_obs, apply_priv_reg=apply_priv_reg)
-        aux_pred = self.aux_head(actor_feat) if self.aux_head is not None else None
+        if self.aux_head is not None:
+            aux_pred = self.aux_head(actor_feat)
+        else:
+            aux_pred = est_pred
         return action_mean, action_std, probs, value, aux_pred
 
     def get_distribution_and_value(
@@ -526,6 +666,10 @@ class ActorCritic(nn.Module):
         }
         if self.oracle_actor:
             payload["oracle_priv_dim"] = self.actor_priv_dim
+        if self.actor.est_out_dim > 0:
+            payload["est_out_dim"] = self.actor.est_out_dim
+            payload["est_hidden_dims"] = list(self.actor.est_hidden_dims)
+            payload["est_clip"] = float(self.actor.est_clip)
         if extra_meta:
             payload["meta"] = extra_meta
         return payload
@@ -568,6 +712,10 @@ def load_standalone_actor(
         # 完整权重中 obs_dim 为常规观测维数，若为 oracle 模式则 actor 输入维数为 obs_dim + oracle_priv_dim
         obs_dim = obs_dim + oracle_priv_dim
 
+    est_out_dim = int(ckpt.get("est_out_dim", 0))
+    est_hidden_dims = tuple(int(h) for h in ckpt.get("est_hidden_dims", (128, 64)))
+    est_clip = float(ckpt.get("est_clip", 3.0))
+
     actor = StandaloneActor(
         obs_dim=obs_dim,
         act_dim=int(ckpt["act_dim"]),
@@ -577,6 +725,9 @@ def load_standalone_actor(
         use_obs_norm=use_obs_norm,
         obs_norm_dim=obs_norm_dim,
         oracle_priv_dim=oracle_priv_dim,
+        est_out_dim=est_out_dim,
+        est_hidden_dims=est_hidden_dims,
+        est_clip=est_clip,
     ).to(device)
     actor.load_state_dict(actor_sd)
     actor.eval()
@@ -627,6 +778,8 @@ class PPOConfig:
     priv_static_noise_std: float = 0.0
     priv_static_dropout: float = 0.0
     aux_est_coef: float = 0.0
+    aux_mode: str = "implicit"
+    est_lr_ratio: float = 0.5
     aux_est_warmup_stage: str = ""
     aux_est_warmup_scale: float = 0.25
     aux_sync_priv_gate: bool = False
@@ -672,10 +825,10 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
         raise ValueError(f"val_min_progress must be within [0.0, 1.0], got {cfg.val_min_progress}.")
     if str(cfg.activation).lower() not in ("tanh", "silu", "elu"):
         raise ValueError(f"Unsupported activation '{cfg.activation}'.")
-    if str(cfg.critic_arch).lower() not in ("concat", "dual"):
+    if str(cfg.critic_arch).lower() not in ("concat", "dual", "residual"):
         raise ValueError(f"Unsupported critic_arch '{cfg.critic_arch}'.")
-    if str(cfg.critic_arch).lower() == "dual" and not cfg.use_privileged_critic:
-        raise ValueError("critic_arch='dual' requires use_privileged_critic=True.")
+    if str(cfg.critic_arch).lower() in ("dual", "residual") and not cfg.use_privileged_critic:
+        raise ValueError(f"critic_arch='{cfg.critic_arch}' requires use_privileged_critic=True.")
     if float(cfg.critic_lr_ratio) <= 0.0:
         raise ValueError(f"critic_lr_ratio must be > 0, got {cfg.critic_lr_ratio}.")
     if float(cfg.huber_beta) <= 0.0:
@@ -702,10 +855,22 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
         )
     if float(cfg.aux_est_coef) < 0.0:
         raise ValueError(f"aux_est_coef must be >= 0, got {cfg.aux_est_coef}.")
+    if str(cfg.aux_mode).lower().strip() not in ("implicit", "explicit"):
+        raise ValueError(f"Unsupported aux_mode '{cfg.aux_mode}'.")
+    if float(cfg.est_lr_ratio) <= 0.0:
+        raise ValueError(f"est_lr_ratio must be > 0, got {cfg.est_lr_ratio}.")
     if not (0.0 <= float(cfg.aux_est_warmup_scale) <= 1.0):
         raise ValueError(
             f"aux_est_warmup_scale must be within [0.0, 1.0], got {cfg.aux_est_warmup_scale}."
         )
+    if str(cfg.aux_mode).lower().strip() == "explicit":
+        if float(cfg.aux_est_coef) <= 0.0:
+            raise ValueError("aux_mode='explicit' requires aux_est_coef > 0.")
+        if cfg.aux_sync_priv_gate or cfg.aux_est_warmup_stage:
+            raise ValueError(
+                "aux_mode='explicit' trains an isolated obs-only estimator from update 1 "
+                "(no grad into policy); do not combine with aux_sync_priv_gate or aux_est_warmup_stage."
+            )
     if cfg.aux_sync_priv_gate:
         if float(cfg.aux_est_coef) <= 0.0:
             raise ValueError("aux_sync_priv_gate=True requires aux_est_coef > 0.")
@@ -745,6 +910,10 @@ def _full_checkpoint_payload(agent: ActorCritic, meta: dict[str, Any]) -> dict[s
         "oracle_priv_dim": agent.actor_priv_dim,
         "aux_out_dim": agent.aux_out_dim,
         "aux_hidden_dim": agent.aux_hidden_dim,
+        "aux_mode": agent.aux_mode,
+        "est_out_dim": agent.actor.est_out_dim,
+        "est_hidden_dims": list(agent.actor.est_hidden_dims),
+        "est_clip": float(agent.actor.est_clip),
         "model_state_dict": agent.state_dict(),
         "meta": meta,
     }
@@ -904,6 +1073,10 @@ def train_ppo(
             env_priv_mode = str(envs.get_attr("privileged_obs_mode")[0])
         except Exception:
             env_priv_mode = "v1"
+        try:
+            env_aux_target_mode = str(envs.get_attr("aux_target_mode")[0])
+        except Exception:
+            env_aux_target_mode = "default"
 
         aux_target_indices: tuple[int, ...] = ()
         aux_target_names: tuple[str, ...] = ()
@@ -911,7 +1084,11 @@ def train_ppo(
             try:
                 raw_aux_idx = envs.get_attr("aux_target_indices")[0]
                 aux_target_indices = tuple(int(i) for i in raw_aux_idx)
-            except Exception:
+            except Exception as exc:
+                if env_priv_mode == "v2":
+                    raise RuntimeError(
+                        "Failed to read aux_target_indices from v2 privileged env; refusing unsafe 0..5 fallback."
+                    ) from exc
                 aux_target_indices = tuple(range(min(6, priv_dim)))
             try:
                 raw_aux_names = envs.get_attr("aux_target_names")[0]
@@ -947,6 +1124,7 @@ def train_ppo(
             priv_static_noise_std=cfg.priv_static_noise_std,
             priv_static_dropout=cfg.priv_static_dropout,
             aux_out_dim=len(aux_target_indices),
+            aux_mode=cfg.aux_mode,
         ).to(device)
         obs_rms = RunningMeanStd(shape=(env_single_obs_dim,)) if cfg.use_obs_norm else None
         return_rms = RunningMeanStd(shape=()) if cfg.normalize_returns else None
@@ -958,10 +1136,22 @@ def train_ppo(
             agent.load_state_dict(ckpt["model_state_dict"])
             if verbose:
                 print(f"[PPO] Resumed weights from: {cfg.resume_from}", flush=True)
-        # Actor 与 Critic 采用独立优化器与独立梯度裁剪，彻底避免 Critic 价值误差峰碾压 Actor 梯度
-        actor_params = list(agent.actor.parameters()) + [agent.actor_logstd]
-        if agent.aux_head is not None:
-            actor_params = actor_params + list(agent.aux_head.parameters())
+        # Actor / Critic / 显式 obs_estimator 各自采用独立优化器与独立梯度裁剪，彻底解耦梯度干扰
+        if agent.actor.obs_estimator is not None:
+            actor_params = list(agent.actor.mean_net.parameters()) + [agent.actor_logstd]
+            est_params = list(agent.actor.obs_estimator.parameters())
+            est_optimizer: torch.optim.Optimizer | None = torch.optim.Adam(
+                est_params,
+                lr=cfg.learning_rate * cfg.est_lr_ratio,
+                eps=1e-5,
+                weight_decay=1e-4,
+            )
+        else:
+            actor_params = list(agent.actor.parameters()) + [agent.actor_logstd]
+            if agent.aux_head is not None:
+                actor_params = actor_params + list(agent.aux_head.parameters())
+            est_params = []
+            est_optimizer = None
         critic_params = list(agent.critic.parameters())
         actor_optimizer = torch.optim.Adam(actor_params, lr=cfg.learning_rate, eps=1e-5)
         critic_optimizer = torch.optim.Adam(
@@ -1032,11 +1222,12 @@ def train_ppo(
                 else ("priv_critic" if cfg.use_privileged_critic else "sym")
             )
             aux_sync_suffix = ",sync" if cfg.aux_sync_priv_gate else ""
-            aux_tag = (
-                f" aux={cfg.aux_est_coef:g}({len(aux_target_indices)}d{aux_sync_suffix})"
-                if agent.aux_head is not None
-                else ""
-            )
+            if agent.actor.obs_estimator is not None:
+                aux_tag = f" exp_est({len(aux_target_indices)}d/{env_aux_target_mode},lrx={cfg.est_lr_ratio:g})"
+            elif agent.aux_head is not None:
+                aux_tag = f" aux={cfg.aux_est_coef:g}({len(aux_target_indices)}d/{env_aux_target_mode}{aux_sync_suffix})"
+            else:
+                aux_tag = ""
             print(
                 f"[PPO] Start '{cfg.exp_name}' | mode={mode_tag} | device={device} | "
                 f"envs={cfg.num_envs} | updates={num_updates} ({num_updates * batch_size:,} steps) | "
@@ -1073,6 +1264,8 @@ def train_ppo(
             critic_lr_now = lr_now * cfg.critic_lr_ratio
             actor_optimizer.param_groups[0]["lr"] = lr_now
             critic_optimizer.param_groups[0]["lr"] = critic_lr_now
+            if est_optimizer is not None:
+                est_optimizer.param_groups[0]["lr"] = lr_now * cfg.est_lr_ratio
 
             if cfg.ent_coef_end is not None:
                 ent_now = cfg.ent_coef + decay_progress * (cfg.ent_coef_end - cfg.ent_coef)
@@ -1097,7 +1290,9 @@ def train_ppo(
                 priv_gate = 1.0
             agent.set_priv_gate(priv_gate)
 
-            if agent.aux_head is None:
+            if agent.actor.obs_estimator is not None:
+                aux_scale = 1.0
+            elif agent.aux_head is None:
                 aux_scale = 0.0
             elif cfg.aux_sync_priv_gate:
                 aux_scale = float(priv_gate)
@@ -1294,6 +1489,7 @@ def train_ppo(
                     else:
                         bound_loss = action_mean.new_tensor(0.0)
                     actor_loss = pg_loss - ent_now * entropy_loss + cfg.action_mean_bound_coef * bound_loss
+                    est_loss_to_step: torch.Tensor | None = None
                     if (
                         aux_pred is not None
                         and mb_priv is not None
@@ -1301,7 +1497,10 @@ def train_ppo(
                         and sum_aux_mae_vec is not None
                     ):
                         aux_target = mb_priv[:, aux_idx_tensor]
-                        if aux_scale > 0.0:
+                        if est_optimizer is not None:
+                            est_loss_to_step = F.smooth_l1_loss(aux_pred, aux_target, beta=0.5)
+                            aux_loss = est_loss_to_step
+                        elif aux_scale > 0.0:
                             aux_loss = F.smooth_l1_loss(aux_pred, aux_target, beta=0.5)
                             actor_loss = actor_loss + (cfg.aux_est_coef * aux_scale) * aux_loss
                         else:
@@ -1316,6 +1515,12 @@ def train_ppo(
                     actor_loss.backward()
                     nn.utils.clip_grad_norm_(actor_params, cfg.max_grad_norm)
                     actor_optimizer.step()
+
+                    if est_optimizer is not None and est_loss_to_step is not None:
+                        est_optimizer.zero_grad()
+                        est_loss_to_step.backward()
+                        nn.utils.clip_grad_norm_(est_params, cfg.max_grad_norm)
+                        est_optimizer.step()
 
                     critic_optimizer.zero_grad()
                     critic_loss.backward()
@@ -1460,7 +1665,10 @@ def train_ppo(
                 "privileged_obs_mode": env_priv_mode,
                 "critic_arch": agent.critic_arch,
                 "aux_est_coef": float(cfg.aux_est_coef),
+                "aux_mode": agent.aux_mode,
+                "aux_target_mode": env_aux_target_mode,
                 "aux_target_names": list(aux_target_names),
+                "explicit_est_dim": int(agent.actor.est_out_dim),
             }
 
             if cfg.val_interval_updates <= 0:
@@ -1626,7 +1834,10 @@ def train_ppo(
             "privileged_obs_mode": env_priv_mode,
             "critic_arch": agent.critic_arch,
             "aux_est_coef": float(cfg.aux_est_coef),
+            "aux_mode": agent.aux_mode,
+            "aux_target_mode": env_aux_target_mode,
             "aux_target_names": list(aux_target_names),
+            "explicit_est_dim": int(agent.actor.est_out_dim),
             "exp_name": cfg.exp_name,
             "stage": current_stage,
             "global_step": global_step,

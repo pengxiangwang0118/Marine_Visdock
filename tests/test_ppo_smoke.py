@@ -392,8 +392,9 @@ def test_v6_p0_sym_priv12_oracle_and_decoupling_gates(tmp_path: Path) -> None:
 class _AsyncSmokeFactory:
     """顶层可序列化环境工厂，确保 Windows AsyncVectorEnv spawn 路径也被单测覆盖。"""
 
-    def __init__(self, privileged_obs_mode: str = "v1") -> None:
+    def __init__(self, privileged_obs_mode: str = "v1", aux_target_mode: str = "default") -> None:
         self.privileged_obs_mode = privileged_obs_mode
+        self.aux_target_mode = aux_target_mode
 
     def __call__(self, rank: int, stage: str) -> USVBerthingEnv:
         del rank
@@ -404,6 +405,7 @@ class _AsyncSmokeFactory:
             sensor_noise=True,
             max_episode_steps=20,
             privileged_obs_mode=self.privileged_obs_mode,
+            aux_target_mode=self.aux_target_mode,
         )
 
 
@@ -718,3 +720,271 @@ def test_ppo_stage3_aux_sync_priv_gate_smoke(tmp_path: Path) -> None:
         info = resolve_actor_obs_config(sync_dir / ckpt_name, allow_oracle=False)
         assert info["format"] == ACTOR_ONLY_FORMAT
         assert info["zero_privileged_verified"] is True
+
+
+def test_ppo_stage4_residual_critic_parity_and_pure6_smoke(tmp_path: Path) -> None:
+    """阶段 4 核验（优化 1+2）：ResidualCritic 在 gate=0 时与对称基线逐比特等价 + pure6 净化物理目标端到端训练。"""
+    from marine_visdock.algos.ppo import ActorCritic
+
+    with pytest.raises(ValueError):
+        PPOConfig(critic_arch="residual", use_privileged_critic=False)
+    with pytest.raises(ValueError):
+        USVBerthingEnv(curriculum_stage="calm_easy", privileged_obs_mode="v1", aux_target_mode="pure6")
+
+    env_p6 = USVBerthingEnv(curriculum_stage="wave_moderate", privileged_obs_mode="v2", aux_target_mode="pure6")
+    try:
+        assert env_p6.aux_target_indices == (27, 28, 18, 25, 33, 34)
+        assert env_p6.aux_target_names == (
+            "cur_x_b",
+            "cur_y_b",
+            "mass_off",
+            "thrust_gain",
+            "true_thrust_l",
+            "true_thrust_r",
+        )
+    finally:
+        env_p6.close()
+
+    # 1. 验证同种子下 ResidualCritic 主路与对称 Critic 逐比特一致且不污染全局 RNG
+    torch.manual_seed(2026)
+    ac_sym = ActorCritic(
+        obs_dim=68,
+        act_dim=2,
+        privileged_dim=0,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+    )
+    r_sym = torch.randn(4)
+
+    torch.manual_seed(2026)
+    ac_res = ActorCritic(
+        obs_dim=68,
+        act_dim=2,
+        privileged_dim=35,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="residual",
+    )
+    r_res = torch.randn(4)
+
+    assert torch.equal(r_sym, r_res)
+    for k, v in ac_sym.actor.state_dict().items():
+        assert torch.equal(v, ac_res.actor.state_dict()[k])
+    for k, v in ac_sym.critic.state_dict().items():
+        assert torch.equal(v, ac_res.critic.obs_critic.state_dict()[k])
+
+    # priv_gate == 0 时前向与主路梯度逐比特等价，残差分支零梯度
+    obs_t = torch.randn(8, 68)
+    priv_t = torch.randn(8, 35)
+    ac_res.set_priv_gate(0.0)
+    v_sym = ac_sym.get_value(obs_t)
+    v_res0 = ac_res.get_value(obs_t, priv_t)
+    assert torch.equal(v_sym, v_res0)
+    (v_sym.sum()).backward()
+    (v_res0.sum()).backward()
+    for p_s, p_r in zip(ac_sym.critic.parameters(), ac_res.critic.obs_critic.parameters()):
+        assert p_s.grad is not None and p_r.grad is not None
+        assert torch.equal(p_s.grad, p_r.grad)
+    assert all(p.grad is None for p in ac_res.critic.priv_encoder.parameters())
+    assert all(p.grad is None for p in ac_res.critic.res_head.parameters())
+
+    # priv_gate > 0 时初值零扰动且末层立刻收到非零梯度
+    ac_res.zero_grad()
+    ac_res.set_priv_gate(0.5)
+    v_res_half = ac_res.get_value(obs_t, priv_t)
+    assert torch.allclose(v_sym.detach(), v_res_half, atol=1e-6)
+    (v_res_half.sum()).backward()
+    assert ac_res.critic.res_head[-1].weight.grad is not None
+    assert float(ac_res.critic.res_head[-1].weight.grad.abs().sum().item()) > 0.0
+
+    # 2. 端到端 AsyncVectorEnv 训练：ResidualCritic + pure6 + 隐式同步门控
+    res_dir = tmp_path / "stage4_res_pure6"
+    cfg_res = PPOConfig(
+        exp_name="smoke_stage4_res_pure6",
+        seed=81,
+        device="cpu",
+        total_timesteps=512,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=2,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="residual",
+        use_privileged_critic=True,
+        priv_warmup_stage="wave_moderate",
+        priv_warmup_updates=2,
+        aux_est_coef=0.05,
+        aux_mode="implicit",
+        aux_sync_priv_gate=True,
+        curriculum_stages=("calm_easy", "wave_mild", "wave_moderate"),
+        stage_dr_scales=(0.5, 0.75, 1.0),
+        promote_success_rate=0.0,
+        promote_min_episodes=1,
+        save_dir=str(res_dir),
+    )
+    sum_res = train_ppo(_AsyncSmokeFactory("v2", "pure6"), cfg_res, use_async_vec=True, verbose=False)
+    hist = sum_res["history"]
+    assert len(hist) == 4
+    expected_pure6 = {"cur_x_b", "cur_y_b", "mass_off", "thrust_gain", "true_thrust_l", "true_thrust_r"}
+    assert set(hist[-1]["aux_mae_by_dim"].keys()) == expected_pure6
+    assert hist[0]["priv_gate"] == pytest.approx(0.0)
+    assert hist[0]["aux_scale"] == pytest.approx(0.0)
+    assert hist[2]["priv_gate"] == pytest.approx(0.5)
+    assert hist[2]["aux_scale"] == pytest.approx(0.5)
+
+    for ckpt_name in ("last_actor.pt", "best_actor.pt"):
+        info = resolve_actor_obs_config(res_dir / ckpt_name, allow_oracle=False)
+        assert info["format"] == ACTOR_ONLY_FORMAT
+        assert info["zero_privileged_verified"] is True
+        assert info["explicit_est_dim"] == 0
+
+
+def test_ppo_stage4_explicit_obs_estimator_and_zero_priv_deploy_smoke(tmp_path: Path) -> None:
+    """阶段 4 核验（优化 1+2+3）：显式纯常规观测物理估计器梯度解耦、零特权导出与官方评测兼容。"""
+    from marine_visdock.algos.ppo import ActorCritic
+
+    with pytest.raises(ValueError):
+        PPOConfig(use_privileged_critic=True, aux_mode="explicit", aux_est_coef=0.0)
+    with pytest.raises(ValueError):
+        PPOConfig(
+            use_privileged_critic=True,
+            priv_warmup_stage="calm_std",
+            aux_mode="explicit",
+            aux_est_coef=1.0,
+            aux_sync_priv_gate=True,
+        )
+    with pytest.raises(ValueError):
+        PPOConfig(
+            use_privileged_critic=True,
+            aux_mode="explicit",
+            aux_est_coef=1.0,
+            aux_est_warmup_stage="calm_std",
+        )
+    with pytest.raises(ValueError):
+        PPOConfig(use_privileged_critic=True, oracle_actor=True, aux_mode="explicit", aux_est_coef=1.0)
+
+    # 1. 验证 stop_grad 梯度严格隔离 & mean_net 估计器输入列零初始化
+    ac_exp = ActorCritic(
+        obs_dim=68,
+        act_dim=2,
+        privileged_dim=35,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="residual",
+        aux_out_dim=6,
+        aux_mode="explicit",
+    )
+    assert ac_exp.aux_head is None
+    assert ac_exp.actor.obs_estimator is not None
+    assert torch.all(ac_exp.actor.mean_net[0].weight[:, 68:] == 0.0)
+
+    obs_t = torch.randn(6, 68)
+    priv_t = torch.randn(6, 35)
+    mean_t, _, _, _, est_t = ac_exp.get_distribution_value_and_aux(obs_t, priv_t)
+    assert est_t is not None and est_t.shape == (6, 6)
+
+    # 策略 loss 反向传播不得流向 obs_estimator
+    mean_t.sum().backward()
+    assert all(p.grad is None for p in ac_exp.actor.obs_estimator.parameters())
+    assert ac_exp.actor.mean_net[0].weight.grad is not None
+
+    # 估计器 loss 反向传播不得流向 mean_net
+    ac_exp.zero_grad()
+    _, _, _, _, est_t2 = ac_exp.get_distribution_value_and_aux(obs_t, priv_t)
+    assert est_t2 is not None
+    est_t2.pow(2).mean().backward()
+    assert all(p.grad is None for p in ac_exp.actor.mean_net.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum().item() > 0 for p in ac_exp.actor.obs_estimator.parameters())
+
+    # 2. 端到端 AsyncVectorEnv 训练 + 部署权重校验 + 官方评测管线兼容
+    exp_dir = tmp_path / "stage4_explicit_est"
+    cfg_exp = PPOConfig(
+        exp_name="smoke_stage4_explicit_est",
+        seed=83,
+        device="cpu",
+        total_timesteps=512,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=2,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="residual",
+        use_privileged_critic=True,
+        priv_warmup_stage="wave_moderate",
+        priv_warmup_updates=2,
+        aux_est_coef=1.0,
+        aux_mode="explicit",
+        est_lr_ratio=0.5,
+        curriculum_stages=("calm_easy", "wave_mild", "wave_moderate"),
+        stage_dr_scales=(0.5, 0.75, 1.0),
+        promote_success_rate=0.0,
+        promote_min_episodes=1,
+        save_dir=str(exp_dir),
+    )
+    sum_exp = train_ppo(_AsyncSmokeFactory("v2", "pure6"), cfg_exp, use_async_vec=True, verbose=False)
+    hist = sum_exp["history"]
+    assert len(hist) == 4
+    expected_pure6 = {"cur_x_b", "cur_y_b", "mass_off", "thrust_gain", "true_thrust_l", "true_thrust_r"}
+    assert set(hist[-1]["aux_mae_by_dim"].keys()) == expected_pure6
+    assert all(np.isfinite(h["aux_loss"]) and np.isfinite(h["aux_mae"]) for h in hist)
+
+    for ckpt_name in ("last_actor.pt", "best_actor.pt"):
+        actor_path = exp_dir / ckpt_name
+        raw = torch.load(actor_path, map_location="cpu", weights_only=False)
+        sd_keys = list(raw["actor_state_dict"].keys())
+        assert any(k.startswith("obs_estimator.") for k in sd_keys)
+        assert all("aux" not in k.lower() and "priv" not in k.lower() and "critic" not in k.lower() for k in sd_keys)
+        info = resolve_actor_obs_config(actor_path, allow_oracle=False)
+        assert info["format"] == ACTOR_ONLY_FORMAT
+        assert info["zero_privileged_verified"] is True
+        assert info["explicit_est_dim"] == 6
+        assert info["obs_dim"] == 68
+        assert info["regular_obs_dim"] == 68
+
+        loaded, _ = load_standalone_actor(actor_path, device="cpu", allow_oracle=False)
+        act = loaded.act_deterministic(np.zeros(68, dtype=np.float32), device="cpu")
+        assert act.shape == (2,) and np.all(np.isfinite(act)) and np.all(np.abs(act) <= 1.0)
+
+    # 3. 篡改保护测试：若伪造 obs_estimator 输入维数包含特权维，必须被 resolve_actor_obs_config 拦截
+    tampered_path = tmp_path / "tampered_est_actor.pt"
+    raw_last = torch.load(exp_dir / "last_actor.pt", map_location="cpu", weights_only=False)
+    raw_last["actor_state_dict"]["obs_estimator.0.weight"] = torch.zeros(128, 68 + 35)
+    torch.save(raw_last, tampered_path)
+    with pytest.raises(RuntimeError, match="Decoupling violation"):
+        resolve_actor_obs_config(tampered_path, allow_oracle=False)
+
+    # 4. 官方评测管线端到端兼容校验（allow_oracle=False）
+    mini_scens = (
+        ScenarioSpec(
+            key="mod_mini",
+            label="中浪验证",
+            short="mod",
+            stage="wave_moderate",
+            sea_state="moderate",
+            domain_rand=True,
+            sensor_noise=True,
+            is_ood=False,
+            seed_offset=85000,
+        ),
+    )
+    rep = run_module4_benchmark(
+        methods=(
+            MethodSpec(
+                key="exp_est",
+                label="显式估计器",
+                short="exp",
+                kind="rl",
+                actor_path=str(exp_dir / "last_actor.pt"),
+                allow_oracle=False,
+            ),
+        ),
+        scenarios=mini_scens,
+        n_episodes=1,
+        max_workers=1,
+        verbose=False,
+    )
+    assert rep["decoupled_checks"]["exp_est"]["zero_privileged_verified"] is True
+    assert rep["decoupled_checks"]["exp_est"]["explicit_est_dim"] == 6
+    assert np.isfinite(rep["metrics"]["exp_est"]["mod_mini"]["episodes"][0]["return"])
