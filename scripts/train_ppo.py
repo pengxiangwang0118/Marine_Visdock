@@ -87,6 +87,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--aux-est-coef", type=float, default=0.0, help="可选：训练期 Actor 辅助物理估计头权重（0 关闭；导出部署权重自动剥离）")
     p.add_argument("--aux-est-warmup-stage", type=str, default="wave_mild", help="可选：辅助物理估计头开始低权重热身的课程阶段（空字符串表示全程全权重）")
     p.add_argument("--aux-est-warmup-scale", type=float, default=0.25, help="可选：热身阶段内辅助估计头权重倍率（进入下一阶段后恢复 1.0）")
+    p.add_argument(
+        "--aux-sync-priv-gate",
+        action="store_true",
+        help="可选：令辅助物理估计头权重倍率与 Critic priv_gate 完全同步（静水/微浪为 0，进中浪后平滑线性爬坡到 1）",
+    )
     p.add_argument("--sync-vec", action="store_true")
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--min-lr", type=float, default=3e-5)
@@ -167,8 +172,13 @@ def main() -> None:
         priv_static_noise_std=args.priv_static_noise_std,
         priv_static_dropout=args.priv_static_dropout,
         aux_est_coef=args.aux_est_coef,
-        aux_est_warmup_stage=args.aux_est_warmup_stage.strip() if args.aux_est_coef > 0.0 else "",
+        aux_est_warmup_stage=(
+            args.aux_est_warmup_stage.strip()
+            if (args.aux_est_coef > 0.0 and not args.aux_sync_priv_gate)
+            else ""
+        ),
         aux_est_warmup_scale=args.aux_est_warmup_scale,
+        aux_sync_priv_gate=args.aux_sync_priv_gate,
         curriculum_stages=stages,
         stage_dr_scales=stage_dr_scales,
         promote_success_rate=args.promote_sr,
@@ -230,9 +240,12 @@ def main() -> None:
             "critic_arch": args.critic_arch,
             "aux_est_coef": float(args.aux_est_coef),
             "aux_est_warmup_stage": (
-                args.aux_est_warmup_stage.strip() if args.aux_est_coef > 0.0 else None
+                args.aux_est_warmup_stage.strip()
+                if (args.aux_est_coef > 0.0 and not args.aux_sync_priv_gate)
+                else None
             ),
             "aux_est_warmup_scale": float(args.aux_est_warmup_scale),
+            "aux_sync_priv_gate": bool(args.aux_sync_priv_gate),
         },
     )
 

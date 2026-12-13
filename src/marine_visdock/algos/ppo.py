@@ -629,6 +629,7 @@ class PPOConfig:
     aux_est_coef: float = 0.0
     aux_est_warmup_stage: str = ""
     aux_est_warmup_scale: float = 0.25
+    aux_sync_priv_gate: bool = False
     curriculum_stages: tuple[str, ...] = ("calm_easy", "calm_std")
     stage_dr_scales: tuple[float, ...] = ()
     promote_success_rate: float = 0.78
@@ -710,7 +711,11 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
             raise ValueError("aux_est_coef > 0 requires use_privileged_critic=True.")
         if cfg.oracle_actor:
             raise ValueError("aux_est_coef > 0 cannot be combined with oracle_actor=True.")
-        if cfg.aux_est_warmup_stage and cfg.aux_est_warmup_stage not in cfg.curriculum_stages:
+        if (
+            not cfg.aux_sync_priv_gate
+            and cfg.aux_est_warmup_stage
+            and cfg.aux_est_warmup_stage not in cfg.curriculum_stages
+        ):
             raise ValueError(
                 f"aux_est_warmup_stage '{cfg.aux_est_warmup_stage}' must be in curriculum_stages {cfg.curriculum_stages}."
             )
@@ -1008,7 +1013,7 @@ def train_ppo(
         priv_warmup_start_update: int | None = None
         aux_warmup_stage_idx: int | None = (
             cfg.curriculum_stages.index(cfg.aux_est_warmup_stage)
-            if (agent.aux_head is not None and cfg.aux_est_warmup_stage)
+            if (agent.aux_head is not None and not cfg.aux_sync_priv_gate and cfg.aux_est_warmup_stage)
             else None
         )
 
@@ -1018,8 +1023,9 @@ def train_ppo(
                 if cfg.oracle_actor
                 else ("priv_critic" if cfg.use_privileged_critic else "sym")
             )
+            aux_sync_suffix = ",sync" if cfg.aux_sync_priv_gate else ""
             aux_tag = (
-                f" aux={cfg.aux_est_coef:g}({len(aux_target_indices)}d)"
+                f" aux={cfg.aux_est_coef:g}({len(aux_target_indices)}d{aux_sync_suffix})"
                 if agent.aux_head is not None
                 else ""
             )
@@ -1085,6 +1091,8 @@ def train_ppo(
 
             if agent.aux_head is None:
                 aux_scale = 0.0
+            elif cfg.aux_sync_priv_gate:
+                aux_scale = float(priv_gate)
             elif aux_warmup_stage_idx is None:
                 aux_scale = 1.0
             elif stage_idx < aux_warmup_stage_idx:

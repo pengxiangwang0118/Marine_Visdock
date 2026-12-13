@@ -656,3 +656,50 @@ def test_ppo_stage3_aux_estimator_and_zero_priv_export_smoke(tmp_path: Path) -> 
     for k, v in ac_no_aux.critic.state_dict().items():
         assert torch.equal(v, ac_with_aux.critic.state_dict()[k])
     assert torch.equal(r_no_aux, r_with_aux)
+
+
+def test_ppo_stage3_aux_sync_priv_gate_smoke(tmp_path: Path) -> None:
+    """阶段 3 路线 B 核验：aux_sync_priv_gate=True 时 aux_scale 全程与 Critic priv_gate 精确同步平滑爬坡。"""
+    sync_dir = tmp_path / "stage3_aux_sync"
+    cfg_sync = PPOConfig(
+        exp_name="smoke_stage3_aux_sync",
+        seed=73,
+        device="cpu",
+        total_timesteps=512,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=2,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="dual",
+        use_privileged_critic=True,
+        priv_warmup_stage="wave_moderate",
+        priv_warmup_updates=2,
+        aux_est_coef=0.03,
+        aux_sync_priv_gate=True,
+        curriculum_stages=("calm_easy", "wave_mild", "wave_moderate"),
+        stage_dr_scales=(0.5, 0.75, 1.0),
+        promote_success_rate=0.0,
+        promote_min_episodes=1,
+        save_dir=str(sync_dir),
+    )
+    sum_sync = train_ppo(_AsyncSmokeFactory("v2"), cfg_sync, use_async_vec=True, verbose=False)
+    hist = sum_sync["history"]
+    assert len(hist) == 4
+    # 静水 0.0 -> 微浪 0.0 -> 中浪第 1 轮 0.5 -> 中浪第 2 轮 1.0，全程与 priv_gate 精确相等
+    expected = [
+        ("calm_easy", 0.0),
+        ("wave_mild", 0.0),
+        ("wave_moderate", 0.5),
+        ("wave_moderate", 1.0),
+    ]
+    for row, (exp_stage, exp_gate) in zip(hist, expected):
+        assert row["stage"] == exp_stage
+        assert row["priv_gate"] == pytest.approx(exp_gate)
+        assert row["aux_scale"] == pytest.approx(exp_gate)
+
+    for ckpt_name in ("last_actor.pt", "best_actor.pt"):
+        info = resolve_actor_obs_config(sync_dir / ckpt_name, allow_oracle=False)
+        assert info["format"] == ACTOR_ONLY_FORMAT
+        assert info["zero_privileged_verified"] is True
