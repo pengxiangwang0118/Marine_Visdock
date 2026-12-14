@@ -799,7 +799,7 @@ class PPOConfig:
     val_min_progress: float = 0.50
     val_seed_base: int = 90000
     log_interval_updates: int = 5
-    save_dir: str = "runs/calm_ppo_baseline"
+    save_dir: str = "runs/models/exp_run"
     resume_from: str = ""
     extra_meta: dict[str, Any] = field(default_factory=dict)
 

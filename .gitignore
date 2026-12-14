@@ -23,11 +23,20 @@ logs/
 *.gif
 events.out.tfevents.*
 
-# Local thesis drafts & reference PDFs (kept locally on disk, excluded from Git)
+# Local thesis assets & AI session notes (directory skeleton & README tracked; heavy binaries & drafts excluded)
+.agents/
 *.docx
 *.doc
 *.pdf
+*.pptx
+*.ppt
 ~$*
+paper/figures/**/*.png
+paper/figures/*.png
+paper/tables/*.md
+paper/tables/*.csv
+paper/media/**
+!paper/media/.gitkeep
 
 # IDE & OS files
 .vscode/

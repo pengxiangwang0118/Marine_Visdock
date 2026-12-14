@@ -41,7 +41,7 @@ from marine_visdock.viz import (
     wilson_ci,
 )
 
-OUT_DIR = marine_visdock.PROJECT_ROOT / "runs" / "module3_wave_rl_comparison"
+OUT_DIR = marine_visdock.PROJECT_ROOT / "runs" / "archive" / "v1_calm_and_early_wave" / "module3_wave_rl_comparison"
 ARTIFACT_DIR = Path(
     r"C:\Users\wangp\.gemini\antigravity\brain\0d2f9055-efce-4ba6-b670-226e0b3a7fd7"
 )
@@ -51,7 +51,7 @@ MODEL_SPECS = [
         "key": "priv_h8_dr",
         "label": "非对称特权 PPO (完整, 28D+8帧+DR)",
         "short": "特权 PPO\n(完整)",
-        "run_dir": "runs/v3_270w_priv_h8_dr",
+        "run_dir": "runs/archive/v2_v3_aligned_270w/v3_270w_priv_h8_dr",
         "color": PUB_COLORS["teal"],
         "ls": "-",
         "lw": 2.3,
@@ -60,7 +60,7 @@ MODEL_SPECS = [
         "key": "sym_h8_dr",
         "label": "普通对称 PPO (无特权, 8帧+DR)",
         "short": "对称 PPO\n(无特权)",
-        "run_dir": "runs/v3_270w_sym_h8_dr",
+        "run_dir": "runs/archive/v2_v3_aligned_270w/v3_270w_sym_h8_dr",
         "color": PUB_COLORS["steel"],
         "ls": "--",
         "lw": 2.0,
@@ -69,7 +69,7 @@ MODEL_SPECS = [
         "key": "priv_h1_dr",
         "label": "消融 1: 去滑窗 (28D+1帧+DR)",
         "short": "去滑窗\n(H=1)",
-        "run_dir": "runs/v3_270w_priv_h1_dr",
+        "run_dir": "runs/archive/v2_v3_aligned_270w/v3_270w_priv_h1_dr",
         "color": PUB_COLORS["ochre"],
         "ls": "-.",
         "lw": 1.95,
@@ -78,7 +78,7 @@ MODEL_SPECS = [
         "key": "priv_h8_nodr",
         "label": "消融 2: 去域随机 (28D+8帧, 无DR)",
         "short": "去域随机\n(无DR)",
-        "run_dir": "runs/v3_270w_priv_h8_nodr",
+        "run_dir": "runs/archive/v2_v3_aligned_270w/v3_270w_priv_h8_nodr",
         "color": PUB_COLORS["plum"],
         "ls": ":",
         "lw": 2.05,

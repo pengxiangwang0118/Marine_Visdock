@@ -239,7 +239,7 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        default=marine_visdock.RUNS_DIR / "previews" / "open_loop_6dof_validation.png",
+        default=marine_visdock.RUNS_DIR / "physics_checks" / "previews" / "open_loop_6dof_validation.png",
         help="Output PNG path",
     )
     parser.add_argument("--copy-artifact", action="store_true")

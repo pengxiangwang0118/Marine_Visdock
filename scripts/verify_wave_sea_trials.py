@@ -48,7 +48,7 @@ XML_PATH = str(marine_visdock.ASSETS_DIR / "usv_berthing.xml")
 ARTIFACT_DIR = Path(
     r"C:\Users\wangp\.gemini\antigravity\brain\0d2f9055-efce-4ba6-b670-226e0b3a7fd7"
 )
-OUT_DIR = marine_visdock.PROJECT_ROOT / "runs" / "wave_physics_validation"
+OUT_DIR = marine_visdock.PROJECT_ROOT / "runs" / "physics_checks" / "wave_validation"
 
 
 def _run_open_loop_wave(
@@ -619,7 +619,7 @@ def main() -> None:
     print("[1/3] Running 6-DOF wave & wet-cargo FSE sloshing sea trials...", flush=True)
     sea_summary = generate_sea_trials_figure(fig1_paths)
 
-    actor_path = marine_visdock.PROJECT_ROOT / "runs" / "calm_ppo_baseline_v2" / "best_actor.pt"
+    actor_path = marine_visdock.PROJECT_ROOT / "runs" / "models" / "seed42" / "ppo_calm" / "best_actor.pt"
     cached_stress = None
     cached_sps = None
     if reuse_report and report_path.exists():

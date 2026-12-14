@@ -20,12 +20,12 @@
 | 唯一标准名称 | 代码 `key` | 类别 | 对应模型权重（`seed=42` 主线基准） | 固定学术配色 / 线型 / 记号 |
 | :--- | :--- | :--- | :--- | :--- |
 | **`ILOS-PID`** | `ilos_pid` | 经典控制基线 | 经典阻尼 ILOS + 串级 PID 控制器 | 冷灰 `#7F8C99` / `-.` / `s` |
-| **`PPO (Calm)`** | `ppo_calm` | 无扰动理想静水 RL 基线 | `runs/calm_ppo_baseline_v2/best_actor.pt` | 褐灰 `#9C755F` / `(0,(3,1.5,1,1.5))` / `^` |
-| **`PPO (Standard)`** | `ppo_standard` | 标准对称观测 RL 基线 | `runs/v6_final_d6_sym_s42/last_actor.pt` | 翡翠海绿 `#2A9D8F` / `--` / `o` |
-| **`AP-PPO`** | `ap_ppo` | **本文完整方法** | `runs/v6_final_d6_res_pure6_s42/last_actor.pt` | **深钴蓝 `#1B5E9E` / 粗实线 `-` / `*`** |
-| **`AP-PPO (w/o Aux)`** | `ap_ppo_wo_aux` | 消融：去除隐式物理估计分支 | `runs/v6_final_d6_res_noaux_s42/last_actor.pt` | 珊瑚朱红 `#D65A47` / `--` / `h` |
-| **`AP-PPO (w/o Hist.)`** | `ap_ppo_wo_hist` | 消融：去除历史时序观测滑窗 | `runs/v6_final_d6_res_pure6_h1_s42/last_actor.pt` | 暖金琥珀 `#DF9A2B` / `-.` / `D` |
-| **`AP-PPO (w/o DR)`** | `ap_ppo_wo_dr` | 消融：去除物理域随机化训练 | `runs/v6_final_d6_res_pure6_nodr_s42/last_actor.pt` | 柔紫罗兰 `#7D69A8` / `:` / `v` |
+| **`PPO (Calm)`** | `ppo_calm` | 无扰动理想静水 RL 基线 | `runs/models/seed42/ppo_calm/best_actor.pt` | 褐灰 `#9C755F` / `(0,(3,1.5,1,1.5))` / `^` |
+| **`PPO (Standard)`** | `ppo_standard` | 标准对称观测 RL 基线 | `runs/models/seed42/ppo_standard/last_actor.pt` | 翡翠海绿 `#2A9D8F` / `--` / `o` |
+| **`AP-PPO`** | `ap_ppo` | **本文完整方法** | `runs/models/seed42/ap_ppo/last_actor.pt` | **深钴蓝 `#1B5E9E` / 粗实线 `-` / `*`** |
+| **`AP-PPO (w/o Aux)`** | `ap_ppo_wo_aux` | 消融：去除隐式物理估计分支 | `runs/models/seed42/ap_ppo_wo_aux/last_actor.pt` | 珊瑚朱红 `#D65A47` / `--` / `h` |
+| **`AP-PPO (w/o Hist.)`** | `ap_ppo_wo_hist` | 消融：去除历史时序观测滑窗 | `runs/models/seed42/ap_ppo_wo_hist/last_actor.pt` | 暖金琥珀 `#DF9A2B` / `-.` / `D` |
+| **`AP-PPO (w/o DR)`** | `ap_ppo_wo_dr` | 消融：去除物理域随机化训练 | `runs/models/seed42/ap_ppo_wo_dr/last_actor.pt` | 柔紫罗兰 `#7D69A8` / `:` / `v` |
 
 ---
 

@@ -408,7 +408,7 @@ def export_mp4_video(featured_run: dict[str, Any], out_mp4: Path, fps: int = 20)
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Evaluate and visualize trained 6-DOF berthing actor.")
-    p.add_argument("--run-dir", type=str, default="runs/calm_ppo_baseline")
+    p.add_argument("--run-dir", type=str, default="runs/models/seed42/ppo_calm")
     p.add_argument("--actor-file", type=str, default="best_actor.pt")
     p.add_argument("--stage", type=str, default="calm_std")
     p.add_argument("--sea-state", type=str, default="")

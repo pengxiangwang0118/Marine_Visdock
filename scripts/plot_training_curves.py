@@ -34,13 +34,13 @@ import numpy as np
 from marine_visdock import PROJECT_ROOT
 from marine_visdock.viz import PUB_COLORS, apply_pub_style, style_ax
 
-DEFAULT_OUT_DIR = PROJECT_ROOT / "runs" / "paper_benchmark_n100" / "figures"
+DEFAULT_OUT_DIR = PROJECT_ROOT / "runs" / "benchmarks" / "seed42_n100" / "figures"
 
 TRAIN_SERIES: tuple[dict[str, Any], ...] = (
     {
         "key": "ppo_standard",
         "label": "PPO (Standard)",
-        "summary_path": "runs/v6_final_d6_sym_s42/train_summary.json",
+        "summary_path": "runs/models/seed42/ppo_standard/train_summary.json",
         "color": PUB_COLORS["viridian"],
         "ls": "--",
         "lw": 1.9,
@@ -50,7 +50,7 @@ TRAIN_SERIES: tuple[dict[str, Any], ...] = (
     {
         "key": "ap_ppo_wo_hist",
         "label": "AP-PPO (w/o Hist.)",
-        "summary_path": "runs/v6_final_d6_res_pure6_h1_s42/train_summary.json",
+        "summary_path": "runs/models/seed42/ap_ppo_wo_hist/train_summary.json",
         "color": PUB_COLORS["ochre"],
         "ls": "-.",
         "lw": 1.85,
@@ -60,7 +60,7 @@ TRAIN_SERIES: tuple[dict[str, Any], ...] = (
     {
         "key": "ap_ppo_wo_aux",
         "label": "AP-PPO (w/o Aux)",
-        "summary_path": "runs/v6_final_d6_res_noaux_s42/train_summary.json",
+        "summary_path": "runs/models/seed42/ap_ppo_wo_aux/train_summary.json",
         "color": PUB_COLORS["crimson"],
         "ls": (0, (4, 1.8)),
         "lw": 1.9,
@@ -70,7 +70,7 @@ TRAIN_SERIES: tuple[dict[str, Any], ...] = (
     {
         "key": "ap_ppo",
         "label": "AP-PPO",
-        "summary_path": "runs/v6_final_d6_res_pure6_s42/train_summary.json",
+        "summary_path": "runs/models/seed42/ap_ppo/train_summary.json",
         "color": PUB_COLORS["primary"],
         "ls": "-",
         "lw": 2.45,

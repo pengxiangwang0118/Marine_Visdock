@@ -228,7 +228,7 @@ def main() -> None:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=marine_visdock.RUNS_DIR / "previews",
+        default=marine_visdock.RUNS_DIR / "physics_checks" / "previews",
         help="Output directory for 1600x900 PNG previews",
     )
     args = parser.parse_args()

@@ -203,9 +203,9 @@ def test_ppo_val_defaults_and_min_progress_gate(tmp_path: Path) -> None:
 def test_legacy_v3_v5_calm_checkpoints_backward_compat() -> None:
     """Gate 0 核心校验：历史 calm_ppo / v3 / v5 权重在 load_standalone_actor 与 benchmark 下 100% 兼容。"""
     candidates = [
-        ("calm_ppo", "runs/calm_ppo_baseline_v2/best_actor.pt", 19, [0], True),
-        ("v3_sym", "runs/v3_270w_sym_h8_dr/best_actor.pt", 136, list(range(8)), False),
-        ("v5_priv12", "runs/v5_fixdr_B_priv12_h8_dr_s42/last_actor.pt", 136, list(range(8)), False),
+        ("calm_ppo", "runs/models/seed42/ppo_calm/best_actor.pt", 19, [0], True),
+        ("v3_sym", "runs/archive/v2_v3_aligned_270w/v3_270w_sym_h8_dr/best_actor.pt", 136, list(range(8)), False),
+        ("v5_priv12", "runs/archive/v5_clean_priv_and_dr/v5_fixdr_B_priv12_h8_dr_s42/last_actor.pt", 136, list(range(8)), False),
     ]
     methods: list[MethodSpec] = []
     for key, rel, exp_dim, exp_lags, exp_ideal in candidates:

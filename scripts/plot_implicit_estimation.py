@@ -28,8 +28,8 @@ from marine_visdock.envs import USVBerthingEnv
 from marine_visdock.eval import OOD_DEGRADED_PLANT_OVERRIDES
 from marine_visdock.viz import PUB_COLORS, apply_pub_style, style_ax
 
-DEFAULT_CKPT = PROJECT_ROOT / "runs" / "v6_final_d6_res_pure6_s42" / "last_full.pt"
-DEFAULT_OUT_DIR = PROJECT_ROOT / "runs" / "paper_benchmark_n100" / "figures"
+DEFAULT_CKPT = PROJECT_ROOT / "runs" / "models" / "seed42" / "ap_ppo" / "last_full.pt"
+DEFAULT_OUT_DIR = PROJECT_ROOT / "runs" / "benchmarks" / "seed42_n100" / "figures"
 
 
 def _load_full_agent(ckpt_path: Path) -> ActorCritic:

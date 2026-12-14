@@ -52,7 +52,7 @@ from marine_visdock.viz import (
     wilson_ci,
 )
 
-DEFAULT_OUT_DIR = PROJECT_ROOT / "runs" / "paper_benchmark_n100"
+DEFAULT_OUT_DIR = PROJECT_ROOT / "runs" / "benchmarks" / "seed42_n100"
 PRIMARY_METHOD_KEY = "ap_ppo"
 
 METHOD_MARKERS: dict[str, str] = {
@@ -89,6 +89,7 @@ def _sync_method_styles(report: dict[str, Any]) -> None:
         if spec is not None:
             m["label"] = spec.label
             m["short"] = spec.short
+            m["actor_path"] = spec.actor_path
             m["color"] = spec.color
             m["linestyle"] = spec.linestyle
             m["linewidth"] = spec.linewidth

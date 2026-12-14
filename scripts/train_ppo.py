@@ -52,7 +52,7 @@ def _parse_int_tuple(spec: str) -> tuple[int, ...]:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Train 6-DOF USV autonomous berthing PPO policy.")
     p.add_argument("--exp-name", type=str, default="calm_ppo_baseline")
-    p.add_argument("--save-dir", type=str, default="runs/calm_ppo_baseline")
+    p.add_argument("--save-dir", type=str, default="runs/models/exp_run")
     p.add_argument("--total-timesteps", type=int, default=491_520)
     p.add_argument("--num-envs", type=int, default=8)
     p.add_argument("--num-steps", type=int, default=512)

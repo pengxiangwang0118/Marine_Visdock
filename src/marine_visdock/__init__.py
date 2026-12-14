@@ -8,6 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_DIR = PROJECT_ROOT / "assets"
 CONFIGS_DIR = PROJECT_ROOT / "configs"
 RUNS_DIR = PROJECT_ROOT / "runs"
+PAPER_DIR = PROJECT_ROOT / "paper"
 
 __all__ = [
     "__version__",
@@ -15,4 +16,5 @@ __all__ = [
     "ASSETS_DIR",
     "CONFIGS_DIR",
     "RUNS_DIR",
+    "PAPER_DIR",
 ]
