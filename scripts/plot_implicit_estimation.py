@@ -147,13 +147,13 @@ def _draw_current_scatter(ax: plt.Axes, data: dict[str, np.ndarray], *, tag: str
 
     lim = max(0.32, float(max(np.abs(yt).max(), np.abs(yp).max())) * 1.08)
     ax.plot([-lim, lim], [-lim, lim], color="#6B7280", ls="--", lw=1.1, zorder=2)
-    ax.scatter(yt, yp, s=14, color=PUB_COLORS["teal"], alpha=0.35, edgecolors="none", zorder=3)
+    ax.scatter(yt, yp, s=14, color=PUB_COLORS["primary"], alpha=0.35, edgecolors="none", zorder=3)
     ax.set_xlim(-lim, lim)
     ax.set_ylim(-lim, lim)
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlabel(r"真实横向海流 $v_{c,y}$ (m/s)")
     ax.set_ylabel(r"估计横向海流 $\hat{v}_{c,y}$ (m/s)")
-    ax.text(0.05, 0.92, rf"$r = {r_val:.3f}$", transform=ax.transAxes, ha="left", va="top", fontsize=10.5, fontweight="bold", color=PUB_COLORS["teal"])
+    ax.text(0.05, 0.92, rf"$r = {r_val:.3f}$", transform=ax.transAxes, ha="left", va="top", fontsize=10.5, fontweight="bold", color=PUB_COLORS["primary"])
     if tag:
         ax.text(0.0, 1.03, tag, transform=ax.transAxes, ha="left", va="bottom", fontsize=11.5, fontweight="bold", color="#111827")
 
@@ -165,16 +165,16 @@ def _draw_thrust_tracking(ax: plt.Axes, data: dict[str, np.ndarray], *, tag: str
     r_r = float(np.corrcoef(data["tr_true"], data["tr_pred"])[0, 1])
     r_avg = 0.5 * (r_l + r_r)
 
-    ax.plot(ts, data["tl_true"], color=PUB_COLORS["navy"], lw=2.1, alpha=0.90, label=r"真实左推力 $T_L$", zorder=3)
-    ax.plot(ts, data["tl_pred"], color=PUB_COLORS["teal"], ls="--", lw=2.0, label=r"估计左推力 $\hat{T}_L$", zorder=5)
-    ax.plot(ts, data["tr_true"], color=PUB_COLORS["steel"], lw=2.1, alpha=0.85, label=r"真实右推力 $T_R$", zorder=2)
-    ax.plot(ts, data["tr_pred"], color=PUB_COLORS["crimson"], ls=":", lw=2.1, label=r"估计右推力 $\hat{T}_R$", zorder=4)
+    ax.plot(ts, data["tl_true"], color=PUB_COLORS["primary"], lw=2.15, alpha=0.92, label=r"真实左推力 $T_L$", zorder=3)
+    ax.plot(ts, data["tl_pred"], color=PUB_COLORS["viridian"], ls="--", lw=2.0, label=r"估计左推力 $\hat{T}_L$", zorder=5)
+    ax.plot(ts, data["tr_true"], color=PUB_COLORS["taupe"], lw=2.05, alpha=0.88, label=r"真实右推力 $T_R$", zorder=2)
+    ax.plot(ts, data["tr_pred"], color=PUB_COLORS["crimson"], ls=":", lw=2.15, label=r"估计右推力 $\hat{T}_R$", zorder=4)
 
     ax.axhline(0.0, color="#9CA3AF", ls=":", lw=0.75, zorder=1)
     ax.set_xlim(0.0, float(ts[-1]) * 1.02)
     ax.set_xlabel(r"时间 $t$ (s)")
     ax.set_ylabel(r"推进器推力 $T$ (N)")
-    ax.text(0.96, 0.92, rf"$r = {r_avg:.3f}$", transform=ax.transAxes, ha="right", va="top", fontsize=10.5, fontweight="bold", color=PUB_COLORS["teal"])
+    ax.text(0.96, 0.92, rf"$r = {r_avg:.3f}$", transform=ax.transAxes, ha="right", va="top", fontsize=10.5, fontweight="bold", color=PUB_COLORS["primary"])
     ax.legend(loc="upper center", bbox_to_anchor=(0.50, 1.15), ncol=2, frameon=False, fontsize=9.2, columnspacing=1.2, handlelength=2.0)
     if tag:
         ax.text(0.0, 1.03, tag, transform=ax.transAxes, ha="left", va="bottom", fontsize=11.5, fontweight="bold", color="#111827")

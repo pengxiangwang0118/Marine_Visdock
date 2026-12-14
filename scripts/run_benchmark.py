@@ -7,11 +7,10 @@
   2. 全篇统一配色（PUB_COLORS）、统一极简排版（无框顶部图例、轴框外左上角 (a)/(b)、零冗长标题）：
      全部导出为 1×2 同主题双联图（figures/）及单栏独立单图（figures/single/）：
        - fig_main_performance.png     : 主对比 4 方法双剖面置信带退化趋势图（成功率 + 安全靠泊率）
-       - fig_main_safety.png          : 主对比 4 方法终止事件构成堆叠条 + 峰值接触力 ECDF
        - fig_main_process.png         : 主对比 4 方法 90 kg OOD 成对轨迹 + 航向与接触力时历
        - fig_ablation_performance.png : 消融 4 方法双剖面置信带退化趋势图（成功率 + 安全靠泊率）
-       - fig_ablation_safety.png      : 消融 4 方法终止事件构成堆叠条 + 峰值接触力 ECDF
-       - fig_ablation_process.png     : 消融 4 方法 90 kg OOD 成对轨迹 + 航向与接触力时历
+       - fig_ablation_process.png     : 消融 4 方法 90 kg OOD 成对轨迹与时历
+       - fig_safety_analysis.png      : 全谱 7×7 碰撞失败率热力矩阵（右侧竖色条）+ 独立纵轴峰值接触力雨云分布图
        - fig_mass_robustness.png      : 消融 4 方法船体载重分层鲁棒性曲线（固定 2 级海况 + 全海况分层）
 """
 
@@ -48,6 +47,7 @@ from marine_visdock.viz import (
     apply_pub_style,
     draw_catamaran_hull,
     draw_harbor_plan,
+    safety_heat_cmap,
     style_ax,
     wilson_ci,
 )
@@ -69,6 +69,29 @@ WAVE_ORDER_KEYS: tuple[str, ...] = ("calm_dr", "mild_dr", "moderate_dr", "rough_
 WAVE_TICKS: tuple[str, ...] = ("0级", "1级", "2级", "3级", "4级")
 MASS_ORDER_KEYS: tuple[str, ...] = ("wet80_moderate", "ood_degraded_plant")
 MASS_TICKS: tuple[str, ...] = ("80", "90")
+SAFETY_ORDERED_KEYS_7: tuple[str, ...] = (
+    "ilos_pid",
+    "ppo_calm",
+    "ppo_standard",
+    "ap_ppo",
+    "ap_ppo_wo_aux",
+    "ap_ppo_wo_hist",
+    "ap_ppo_wo_dr",
+)
+SCENARIO_ORDER_7: tuple[str, ...] = WAVE_ORDER_KEYS + MASS_ORDER_KEYS
+
+
+def _sync_method_styles(report: dict[str, Any]) -> None:
+    """复用历史 JSON 重绘时，同步最新 Nature/Science 顶刊配色、线型与线宽。"""
+    spec_map = {m.key: m for m in DEFAULT_MODULE4_METHODS}
+    for m in report.get("methods", []):
+        spec = spec_map.get(m.get("key", ""))
+        if spec is not None:
+            m["label"] = spec.label
+            m["short"] = spec.short
+            m["color"] = spec.color
+            m["linestyle"] = spec.linestyle
+            m["linewidth"] = spec.linewidth
 
 
 def _apply_minimal_pub_rc() -> None:
@@ -207,14 +230,14 @@ def _draw_dual_profile_ribbon(
     style_ax(ax_w, grid_axis="both", minor_x=False, minor_y=True)
     style_ax(ax_m, grid_axis="both", minor_x=False, minor_y=True)
 
-    # 仅给 OOD 淡红阴影区域标极简 "OOD"
-    ax_w.axvspan(3.60, 4.42, color="#FDF2F2", alpha=0.80, zorder=0)
-    ax_w.axvline(3.60, color="#DC2626", ls=":", lw=0.85, alpha=0.45, zorder=1)
-    ax_w.text(4.00, 107.0, "OOD", ha="center", va="top", fontsize=8.8, fontweight="bold", color=PUB_COLORS["crimson"])
+    # 仅给 OOD 淡粉阴影区域标极简 "OOD"
+    ax_w.axvspan(3.60, 4.42, color=PUB_COLORS["ood_bg"], alpha=0.88, zorder=0)
+    ax_w.axvline(3.60, color=PUB_COLORS["danger"], ls=":", lw=0.85, alpha=0.50, zorder=1)
+    ax_w.text(4.00, 107.0, "OOD", ha="center", va="top", fontsize=8.8, fontweight="bold", color=PUB_COLORS["danger"])
 
-    ax_m.axvspan(0.60, 1.42, color="#FDF2F2", alpha=0.80, zorder=0)
-    ax_m.axvline(0.60, color="#DC2626", ls=":", lw=0.85, alpha=0.45, zorder=1)
-    ax_m.text(1.00, 107.0, "OOD", ha="center", va="top", fontsize=8.8, fontweight="bold", color=PUB_COLORS["crimson"])
+    ax_m.axvspan(0.60, 1.42, color=PUB_COLORS["ood_bg"], alpha=0.88, zorder=0)
+    ax_m.axvline(0.60, color=PUB_COLORS["danger"], ls=":", lw=0.85, alpha=0.50, zorder=1)
+    ax_m.text(1.00, 107.0, "OOD", ha="center", va="top", fontsize=8.8, fontweight="bold", color=PUB_COLORS["danger"])
 
     xw = np.arange(len(WAVE_ORDER_KEYS), dtype=np.float64)
     xm = np.arange(len(MASS_ORDER_KEYS), dtype=np.float64)
@@ -265,109 +288,234 @@ def _draw_dual_profile_ribbon(
     ax_m.spines["left"].set_linestyle("--")
 
 
-def _draw_safety_stacked_bars(
+def _draw_crash_heatmap_7x7(
     ax: plt.Axes,
+    cax: plt.Axes,
+    fig: plt.Figure,
     report: dict[str, Any],
     methods: list[dict[str, Any]],
     *,
     tag: str = "",
 ) -> None:
-    """全 7 工况终止事件构成 100% 堆叠水平条（统一 PUB_COLORS 低饱和色系，本文 AP-PPO 始终置顶）。"""
-    style_ax(ax, grid_axis="x", minor_x=True, minor_y=False)
-    # 保证本文 AP-PPO 始终展示在最上方第一行，统一主对比与消融图的阅读顺序
-    ordered = [m for m in methods if m["key"] != PRIMARY_METHOD_KEY] + [
-        m for m in methods if m["key"] == PRIMARY_METHOD_KEY
-    ]
-    y_pos = np.arange(len(ordered), dtype=np.float64)
-    categories = (
-        ("安全靠泊", PUB_COLORS["teal"], 0.92),
-        ("超限成功", "#88BDB8", 0.90),
-        ("碰撞/越界", PUB_COLORS["ochre"], 0.85),
-        ("超时", "#CBD5E1", 0.95),
-    )
+    """7×7 严格正方形分海况/载重碰撞失败率热力矩阵（右侧竖排色条、无蛋黄单色珊瑚色谱）。"""
+    n_rows = len(methods)
+    mat = np.zeros((n_rows, len(SCENARIO_ORDER_7)), dtype=np.float64)
+    for i, m in enumerate(methods):
+        for j, sk in enumerate(SCENARIO_ORDER_7):
+            mat[i, j] = float(report["metrics"][m["key"]][sk]["crash_rate"]) * 100.0
 
-    rows: list[tuple[float, float, float, float]] = []
-    for m in ordered:
-        mk = m["key"]
-        eps = [e for s in report["scenarios"] for e in report["metrics"][mk][s["key"]]["episodes"]]
-        n = max(1, len(eps))
-        c_safe = sum(1 for e in eps if e["safe_contact"]) / n * 100.0
-        c_succ_over = sum(1 for e in eps if e["success"] and not e["safe_contact"]) / n * 100.0
-        c_crash = sum(1 for e in eps if e["crash"]) / n * 100.0
-        c_tout = max(0.0, 100.0 - c_safe - c_succ_over - c_crash)
-        rows.append((c_safe, c_succ_over, c_crash, c_tout))
+    im = ax.imshow(mat, cmap=safety_heat_cmap(), vmin=0.0, vmax=75.0, aspect="equal")
+    for i in range(n_rows):
+        is_ours = methods[i]["key"] == PRIMARY_METHOD_KEY
+        for j in range(len(SCENARIO_ORDER_7)):
+            val = mat[i, j]
+            txt_col = "#FFFFFF" if val >= 44.0 else ("#10375C" if is_ours else "#1F2937")
+            ax.text(
+                j,
+                i,
+                f"{val:.0f}%",
+                ha="center",
+                va="center",
+                fontsize=8.9,
+                fontweight="bold" if is_ours else "normal",
+                color=txt_col,
+                zorder=5,
+            )
 
-    lefts = np.zeros(len(ordered), dtype=np.float64)
-    for c_idx, (cname, col, alp) in enumerate(categories):
-        vals = np.array([r[c_idx] for r in rows], dtype=np.float64)
-        ax.barh(y_pos, vals, left=lefts, height=0.56, color=col, alpha=alp, edgecolor="#FFFFFF", lw=0.8, label=cname, zorder=3)
-        for i, v in enumerate(vals):
-            if v >= 8.5:
-                txt_col = "#FFFFFF" if c_idx == 0 else "#1F2937"
-                ax.text(
-                    lefts[i] + v / 2.0,
-                    y_pos[i],
-                    f"{v:.0f}%",
-                    ha="center",
-                    va="center",
-                    fontsize=8.6,
-                    fontweight="bold" if c_idx == 0 else "normal",
-                    color=txt_col,
-                    zorder=5,
-                )
-        lefts += vals
-
-    ax.set_yticks(y_pos)
-    ax.set_yticklabels([m["label"] for m in ordered], fontsize=9.8)
-    ax.set_xlim(0.0, 100.0)
-    ax.set_ylim(-0.55, len(ordered) - 0.15)
-    ax.set_xlabel("全工况回合占比 (%)")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.50, 1.15), ncol=4, frameon=False, fontsize=9.0, columnspacing=1.0, handlelength=1.2)
-    if tag:
-        ax.text(0.0, 1.03, tag, transform=ax.transAxes, ha="left", va="bottom", fontsize=11.5, fontweight="bold", color="#111827")
-
-
-def _draw_force_ecdf(
-    ax: plt.Axes,
-    report: dict[str, Any],
-    methods: list[dict[str, Any]],
-    *,
-    tag: str = "",
-) -> None:
-    """峰值接触力经验累积分布 ECDF（越高表示越安全；带极简 180 N / 400 N 竖虚线）。"""
-    style_ax(ax, grid_axis="both", minor_x=True, minor_y=True)
-    grid_f = np.linspace(0.0, 500.0, 251)
-
-    for m in methods:
-        mk = m["key"]
-        is_ours = mk == PRIMARY_METHOD_KEY
-        ls = m["linestyle"] if isinstance(m["linestyle"], str) else tuple(m["linestyle"])
-        # 严格统计“成功且峰值接触力 <= F”的安全达成累积曲线，避免超时 0 N 拉高曲线
-        eps = [e for s in report["scenarios"] for e in report["metrics"][mk][s["key"]]["episodes"]]
-        n = max(1, len(eps))
-        succ_forces = np.array([float(e["peak_force_n"]) for e in eps if e["success"]], dtype=np.float64)
-        ecdf = np.array([float(np.sum(succ_forces <= f)) / n * 100.0 for f in grid_f], dtype=np.float64)
-        ax.plot(
-            grid_f,
-            ecdf,
-            color=m["color"],
-            linestyle=ls,
-            linewidth=2.55 if is_ours else 1.85,
-            label=m["label"],
-            zorder=6 if is_ours else 4,
+    ax.set_xticks(np.arange(len(SCENARIO_ORDER_7)))
+    ax.set_xticklabels(WAVE_TICKS + MASS_TICKS, fontsize=9.2)
+    for idx_ood in (4, 6):
+        ax.get_xticklabels()[idx_ood].set_color(PUB_COLORS["danger"])
+        ax.get_xticklabels()[idx_ood].set_fontweight("bold")
+        ax.text(
+            idx_ood,
+            -0.58,
+            "OOD",
+            ha="center",
+            va="bottom",
+            fontsize=8.3,
+            fontweight="bold",
+            color=PUB_COLORS["danger"],
         )
 
-    ax.axvline(180.0, color=PUB_COLORS["ochre"], ls="--", lw=1.0, zorder=2)
-    ax.axvline(400.0, color=PUB_COLORS["crimson"], ls="--", lw=1.0, zorder=2)
-    ax.text(186.0, 4.0, "180 N", ha="left", va="bottom", fontsize=8.6, color=PUB_COLORS["ochre"])
-    ax.text(406.0, 4.0, "400 N", ha="left", va="bottom", fontsize=8.6, color=PUB_COLORS["crimson"])
-    ax.set_xlim(0.0, 460.0)
-    ax.set_ylim(0.0, 95.0)
-    ax.set_xlabel(r"峰值接触力上限 $F$ (N)")
-    ax.set_ylabel(r"成功且力 $\leq F$ 回合占比 (%)")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.50, 1.15), ncol=2, frameon=False, fontsize=9.0, columnspacing=1.2, handlelength=2.0)
+    ax.set_yticks(np.arange(n_rows))
+    ax.set_yticklabels([m["label"] for m in methods], fontsize=9.4)
+    for idx_m, m in enumerate(methods):
+        if m["key"] == PRIMARY_METHOD_KEY:
+            lbl = ax.get_yticklabels()[idx_m]
+            lbl.set_fontweight("bold")
+            lbl.set_color(PUB_COLORS["primary"])
+
+    ax.set_xticks(np.arange(-0.5, len(SCENARIO_ORDER_7), 1.0), minor=True)
+    ax.set_yticks(np.arange(-0.5, n_rows, 1.0), minor=True)
+    ax.grid(which="minor", color="#FFFFFF", linestyle="-", linewidth=2.0)
+    ax.tick_params(which="both", length=0)
+
+    # 竖线区分海况(左5列)与船体总重(右2列)；深钴蓝框锚定中轴 AP-PPO（上为主对比基线，下为消融变体）
+    ax.axvline(4.5, color="#374151", lw=1.45, ls="-", zorder=6)
+    ours_idx = next(idx for idx, m in enumerate(methods) if m["key"] == PRIMARY_METHOD_KEY)
+    rect = mpatches.Rectangle(
+        (-0.48, ours_idx - 0.48),
+        len(SCENARIO_ORDER_7) - 0.04,
+        0.96,
+        fill=False,
+        edgecolor=PUB_COLORS["primary"],
+        lw=1.75,
+        zorder=7,
+    )
+    ax.add_patch(rect)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+
+    ax.text(2.0, n_rows + 0.08, "海况等级", ha="center", va="top", fontsize=9.8, color="#1F2937")
+    ax.text(5.5, n_rows + 0.08, "船体总重 (kg)", ha="center", va="top", fontsize=9.8, color="#1F2937")
     if tag:
-        ax.text(0.0, 1.03, tag, transform=ax.transAxes, ha="left", va="bottom", fontsize=11.5, fontweight="bold", color="#111827")
+        ax.text(-0.02, 1.055, tag, transform=ax.transAxes, ha="left", va="bottom", fontsize=11.5, fontweight="bold", color="#111827")
+
+    cbar = fig.colorbar(im, cax=cax, orientation="vertical")
+    cbar.set_ticks([0, 25, 50, 75])
+    cbar.set_ticklabels(["0%", "25%", "50%", "75%"])
+    cbar.outline.set_linewidth(0.6)
+    cbar.outline.set_edgecolor("#9CA3AF")
+    cbar.ax.tick_params(labelsize=8.4, length=2.5, pad=3)
+    cax.text(0.5, 1.02, "碰撞率", transform=cax.transAxes, ha="center", va="bottom", fontsize=8.4, color="#374151")
+
+
+def _draw_force_raincloud_7(
+    ax: plt.Axes,
+    report: dict[str, Any],
+    methods: list[dict[str, Any]],
+    *,
+    tag: str = "",
+) -> None:
+    """7 行独立纵轴峰值接触力半小提琴雨云分布图（对数横轴，配 180 N / 400 N 警戒线与淡粉碰撞区）。"""
+    style_ax(ax, grid_axis="x", minor_x=False, minor_y=False)
+    n_rows = len(methods)
+    rng = np.random.default_rng(2026)
+
+    ax.axvspan(400.0, 6200.0, color=PUB_COLORS["ood_bg"], alpha=0.80, zorder=0)
+    ours_idx = next(idx for idx, m in enumerate(methods) if m["key"] == PRIMARY_METHOD_KEY)
+    ax.axhspan(ours_idx - 0.5, ours_idx + 0.5, color=PUB_COLORS["primary"], alpha=0.065, zorder=1)
+    ax.axhline(ours_idx - 0.5, color=PUB_COLORS["primary"], lw=0.85, ls="--", alpha=0.45, zorder=2)
+    ax.axhline(ours_idx + 0.5, color=PUB_COLORS["primary"], lw=0.85, ls="--", alpha=0.45, zorder=2)
+
+    for i, m in enumerate(methods):
+        mk = m["key"]
+        is_ours = mk == PRIMARY_METHOD_KEY
+        eps = [e for s in report["scenarios"] for e in report["metrics"][mk][s["key"]]["episodes"]]
+        forces = np.array([float(e["peak_force_n"]) for e in eps if float(e["peak_force_n"]) > 1.0], dtype=np.float64)
+        log_f = np.log10(np.clip(forces, 10.0, 8000.0))
+
+        ax.axhline(i, color="#E5E7EB", lw=0.65, zorder=1)
+
+        grid = np.linspace(1.0, 3.85, 220)
+        bw = 0.14
+        dens = np.mean(np.exp(-0.5 * ((grid[:, None] - log_f[None, :]) / bw) ** 2), axis=1)
+        dens = dens / max(dens.max(), 1e-9) * 0.38
+        ax.fill_between(
+            10.0**grid,
+            i - 0.02,
+            i - 0.02 - dens,
+            color=m["color"],
+            alpha=0.38 if is_ours else 0.24,
+            lw=0,
+            zorder=3,
+        )
+        ax.plot(
+            10.0**grid,
+            i - 0.02 - dens,
+            color=m["color"],
+            lw=1.6 if is_ours else 1.1,
+            zorder=4,
+        )
+
+        sub_f = forces if len(forces) <= 220 else rng.choice(forces, size=220, replace=False)
+        jitter = rng.uniform(0.07, 0.29, size=len(sub_f))
+        ax.scatter(
+            np.clip(sub_f, 10.0, 6500.0),
+            i + jitter,
+            s=7.2,
+            color=m["color"],
+            alpha=0.32 if is_ours else 0.22,
+            linewidths=0,
+            zorder=3,
+        )
+
+        q25, q50, q75 = np.percentile(forces, [25, 50, 75])
+        ax.plot([q25, q75], [i, i], color="#111827", lw=2.3 if is_ours else 1.75, solid_capstyle="round", zorder=6)
+        ax.scatter([q50], [i], s=30 if is_ours else 23, facecolor="#FFFFFF", edgecolor="#111827", lw=1.45, zorder=7)
+
+    ax.axvline(180.0, color=PUB_COLORS["ochre"], ls="--", lw=1.05, zorder=5)
+    ax.axvline(400.0, color=PUB_COLORS["danger"], ls="--", lw=1.05, zorder=5)
+    ax.text(180.0, -0.58, "180 N", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=PUB_COLORS["ochre"])
+    ax.text(400.0, -0.58, "400 N", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=PUB_COLORS["danger"])
+
+    ax.set_xscale("log")
+    ax.set_xlim(15.0, 6200.0)
+    ax.set_xticks([20, 50, 100, 180, 400, 1000, 3000])
+    ax.get_xaxis().set_major_formatter(matplotlib.ticker.ScalarFormatter())
+    ax.set_yticks(np.arange(n_rows))
+    ax.set_yticklabels([m["label"] for m in methods], fontsize=9.4)
+    for idx_m, m in enumerate(methods):
+        if m["key"] == PRIMARY_METHOD_KEY:
+            lbl = ax.get_yticklabels()[idx_m]
+            lbl.set_fontweight("bold")
+            lbl.set_color(PUB_COLORS["primary"])
+
+    ax.set_ylim(n_rows - 0.5, -0.5)
+    ax.set_xlabel(r"接触回合峰值接触力 $F_{\max}$ (N)")
+    if tag:
+        ax.text(0.0, 1.055, tag, transform=ax.transAxes, ha="left", va="bottom", fontsize=11.5, fontweight="bold", color="#111827")
+
+
+def export_safety_analysis_figure(
+    report: dict[str, Any],
+    fig_dir: Path,
+    single_dir: Path,
+) -> Path:
+    """导出全谱 7×7 碰撞率热力矩阵 + 独立纵轴峰值接触力雨云分布双联图及 2 张 240 DPI 独立单图。"""
+    _apply_minimal_pub_rc()
+    methods = _select_group_methods(report, SAFETY_ORDERED_KEYS_7)
+
+    p_safe = fig_dir / "fig_safety_analysis.png"
+    fig_w, fig_h = 14.2, 5.9
+    fig = plt.figure(figsize=(fig_w, fig_h), dpi=180)
+    y0, h_box = 0.148, 0.742
+    hm_w = h_box * (fig_h / fig_w)
+    hm_x0 = 0.122
+    cbar_x0 = hm_x0 + hm_w + 0.012
+    cbar_w = 0.013
+    rc_x0 = cbar_x0 + cbar_w + 0.168
+    rc_w = 0.980 - rc_x0
+
+    ax_hm = fig.add_axes([hm_x0, y0, hm_w, h_box])
+    cax = fig.add_axes([cbar_x0, y0, cbar_w, h_box])
+    ax_rc = fig.add_axes([rc_x0, y0, rc_w, h_box])
+    _draw_crash_heatmap_7x7(ax_hm, cax, fig, report, methods, tag="(a)")
+    _draw_force_raincloud_7(ax_rc, report, methods, tag="(b)")
+    fig.savefig(p_safe, dpi=180)
+    plt.close(fig)
+
+    # 独立单图 (a): 7×7 正方形碰撞率热力矩阵 + 右侧竖色条
+    s_w, s_h = 7.2, 5.6
+    fig = plt.figure(figsize=(s_w, s_h), dpi=240)
+    sy0, sh = 0.145, 0.750
+    sw = sh * (s_h / s_w)
+    sx0 = 0.240
+    ax_s = fig.add_axes([sx0, sy0, sw, sh])
+    cax_s = fig.add_axes([sx0 + sw + 0.022, sy0, 0.025, sh])
+    _draw_crash_heatmap_7x7(ax_s, cax_s, fig, report, methods, tag="")
+    fig.savefig(single_dir / "safety_crash_heatmap.png", dpi=240)
+    plt.close(fig)
+
+    # 独立单图 (b): 7 行峰值接触力雨云分布
+    fig = plt.figure(figsize=(7.6, 5.4), dpi=240)
+    ax_r = fig.add_axes([0.235, 0.140, 0.735, 0.765])
+    _draw_force_raincloud_7(ax_r, report, methods, tag="")
+    fig.savefig(single_dir / "safety_force_raincloud.png", dpi=240)
+    plt.close(fig)
+
+    return p_safe
 
 
 def _draw_mass_curve(
@@ -388,9 +536,9 @@ def _draw_mass_curve(
         n_x = 5
 
     xs = np.arange(n_x, dtype=np.float64)
-    ax.axvspan(3.55, 4.42, color="#FDF2F2", alpha=0.80, zorder=0)
-    ax.axvline(3.55, color="#DC2626", ls=":", lw=0.85, alpha=0.45, zorder=1)
-    ax.text(4.00, 107.0, "OOD", ha="center", va="top", fontsize=8.8, fontweight="bold", color=PUB_COLORS["crimson"])
+    ax.axvspan(3.55, 4.42, color=PUB_COLORS["ood_bg"], alpha=0.88, zorder=0)
+    ax.axvline(3.55, color=PUB_COLORS["danger"], ls=":", lw=0.85, alpha=0.50, zorder=1)
+    ax.text(4.00, 107.0, "OOD", ha="center", va="top", fontsize=8.8, fontweight="bold", color=PUB_COLORS["danger"])
 
     for m in methods:
         mk = m["key"]
@@ -480,7 +628,7 @@ def _draw_trajectory_panel(
         if is_ours:
             for frac, alp in [(0.0, 0.22), (0.50, 0.28), (1.0, 0.48)]:
                 idx_p = min(len(xs) - 1, int(frac * (len(xs) - 1)))
-                draw_catamaran_hull(ax, xs[idx_p], ys[idx_p], yaws[idx_p], color=m["color"], alpha=alp, edgecolor="#0F3D39", lw=0.85, zorder=6)
+                draw_catamaran_hull(ax, xs[idx_p], ys[idx_p], yaws[idx_p], color=m["color"], alpha=alp, edgecolor="#10375C", lw=0.85, zorder=6)
         else:
             ax.scatter([xs[-1]], [ys[-1]], s=52, color=m["color"], marker="x" if not tr["success"] else "o", linewidths=1.9, zorder=8)
 
@@ -528,7 +676,7 @@ def _draw_dynamics_subgrid(
         ax_d1.plot(ts, yaws_deg, color=m["color"], linestyle=ls, linewidth=2.3 if is_ours else 1.55, zorder=6 if is_ours else 4)
         ax_d2.plot(ts, np.minimum(f_n, 550.0), color=m["color"], linestyle=ls, linewidth=2.3 if is_ours else 1.55, zorder=6 if is_ours else 4)
 
-    ax_d1.axhspan(-12.0, 12.0, color=PUB_COLORS["teal"], alpha=0.09, zorder=1)
+    ax_d1.axhspan(-12.0, 12.0, color=PUB_COLORS["primary"], alpha=0.075, zorder=1)
     ax_d1.axhline(0.0, color="#6B7280", ls=":", lw=0.75, zorder=1)
     ax_d1.set_ylabel(r"航向角 $\psi$ (°)")
     ax_d1.tick_params(labelbottom=False)
@@ -536,9 +684,9 @@ def _draw_dynamics_subgrid(
         ax_d1.text(0.0, 1.06, tag, transform=ax_d1.transAxes, ha="left", va="bottom", fontsize=11.5, fontweight="bold", color="#111827")
 
     ax_d2.axhline(180.0, color=PUB_COLORS["ochre"], ls="--", lw=1.0, zorder=2)
-    ax_d2.axhline(400.0, color=PUB_COLORS["crimson"], ls="--", lw=1.0, zorder=2)
+    ax_d2.axhline(400.0, color=PUB_COLORS["danger"], ls="--", lw=1.0, zorder=2)
     ax_d2.text(t_max * 0.985, 192.0, "180 N", ha="right", va="bottom", fontsize=8.4, color=PUB_COLORS["ochre"])
-    ax_d2.text(t_max * 0.985, 412.0, "400 N", ha="right", va="bottom", fontsize=8.4, color=PUB_COLORS["crimson"])
+    ax_d2.text(t_max * 0.985, 412.0, "400 N", ha="right", va="bottom", fontsize=8.4, color=PUB_COLORS["danger"])
     ax_d2.set_xlim(0.0, max(12.0, t_max * 1.02))
     ax_d2.set_ylim(-15.0, min(580.0, max(470.0, max_f_plot * 1.08)))
     ax_d2.set_xlabel(r"时间 $t$ (s)")
@@ -552,8 +700,8 @@ def export_group_bundle(
     paired_trajs: dict[str, dict[str, Any]],
     fig_dir: Path,
     single_dir: Path,
-) -> tuple[Path, Path, Path]:
-    """为指定 4 方法组导出：优化版方案 B 性能双联图 + 安全构成/ECDF 双联图 + 过程解析双联图 + 全部独立单图。"""
+) -> tuple[Path, Path]:
+    """为指定 4 方法组导出：优化版方案 B 性能双联图 + 90 kg OOD 过程解析双联图 + 4 张独立单图。"""
     _apply_minimal_pub_rc()
     methods = _select_group_methods(report, group_keys)
 
@@ -587,29 +735,7 @@ def export_group_bundle(
         fig.savefig(single_dir / fname, dpi=240)
         plt.close(fig)
 
-    # 2. 安全构成堆叠条 + 峰值接触力 ECDF
-    p_safe = fig_dir / f"fig_{prefix}_safety.png"
-    fig = plt.figure(figsize=(13.6, 5.0), dpi=180)
-    gs = gridspec.GridSpec(1, 2, figure=fig, left=0.135, right=0.980, top=0.805, bottom=0.140, width_ratios=[1.05, 1.0], wspace=0.24)
-    _draw_safety_stacked_bars(fig.add_subplot(gs[0, 0]), report, methods, tag="(a)")
-    _draw_force_ecdf(fig.add_subplot(gs[0, 1]), report, methods, tag="(b)")
-    fig.savefig(p_safe, dpi=180)
-    plt.close(fig)
-
-    # 独立单图：事件构成 & 接触力 ECDF
-    fig = plt.figure(figsize=(7.8, 4.5), dpi=240)
-    gs = gridspec.GridSpec(1, 1, figure=fig, left=0.220, right=0.970, top=0.825, bottom=0.150)
-    _draw_safety_stacked_bars(fig.add_subplot(gs[0, 0]), report, methods, tag="")
-    fig.savefig(single_dir / f"{prefix}_outcome_stack.png", dpi=240)
-    plt.close(fig)
-
-    fig = plt.figure(figsize=(7.6, 4.6), dpi=240)
-    gs = gridspec.GridSpec(1, 1, figure=fig, left=0.125, right=0.970, top=0.815, bottom=0.145)
-    _draw_force_ecdf(fig.add_subplot(gs[0, 0]), report, methods, tag="")
-    fig.savefig(single_dir / f"{prefix}_force_ecdf.png", dpi=240)
-    plt.close(fig)
-
-    # 3. 90 kg OOD 成对靠泊过程解析
+    # 2. 90 kg OOD 成对靠泊过程解析
     p_proc = fig_dir / f"fig_{prefix}_process.png"
     fig = plt.figure(figsize=(13.2, 5.2), dpi=180)
     gs = gridspec.GridSpec(1, 2, figure=fig, left=0.062, right=0.982, top=0.820, bottom=0.130, width_ratios=[1.02, 1.05], wspace=0.18)
@@ -642,7 +768,7 @@ def export_group_bundle(
     fig.savefig(single_dir / f"{prefix}_ood_dynamics.png", dpi=240)
     plt.close(fig)
 
-    return p_perf, p_safe, p_proc
+    return p_perf, p_proc
 
 
 def export_mass_robustness_figure(
@@ -709,6 +835,7 @@ def main() -> None:
         print(f"[INFO] Reusing existing benchmark report: {report_path}")
         with report_path.open("r", encoding="utf-8") as f:
             report = json.load(f)
+        _sync_method_styles(report)
         export_benchmark_outputs(report, out_dir)
     else:
         report = run_module4_benchmark(
@@ -738,13 +865,26 @@ def main() -> None:
     )
     trajs_abl = {mk: record_paired_trajectory(method_spec_map[mk], demo_scen, seed_abl) for mk in ABLATION_COMPARISON_KEYS}
 
-    m_perf, m_safe, m_proc = export_group_bundle(report, MAIN_COMPARISON_KEYS, "main", trajs_main, fig_dir, single_dir)
-    a_perf, a_safe, a_proc = export_group_bundle(report, ABLATION_COMPARISON_KEYS, "ablation", trajs_abl, fig_dir, single_dir)
+    # 清理已废弃的旧柱状堆叠安全图残留，确保目录干净
+    for stale in (
+        fig_dir / "fig_main_safety.png",
+        fig_dir / "fig_ablation_safety.png",
+        single_dir / "main_outcome_stack.png",
+        single_dir / "main_force_ecdf.png",
+        single_dir / "ablation_outcome_stack.png",
+        single_dir / "ablation_force_ecdf.png",
+    ):
+        if stale.exists():
+            stale.unlink()
+
+    m_perf, m_proc = export_group_bundle(report, MAIN_COMPARISON_KEYS, "main", trajs_main, fig_dir, single_dir)
+    a_perf, a_proc = export_group_bundle(report, ABLATION_COMPARISON_KEYS, "ablation", trajs_abl, fig_dir, single_dir)
+    p_safe = export_safety_analysis_figure(report, fig_dir, single_dir)
     p_mass = export_mass_robustness_figure(report, fig_dir, single_dir)
 
-    figs = (m_perf, m_safe, m_proc, a_perf, a_safe, a_proc, p_mass)
+    figs = (m_perf, m_proc, a_perf, a_proc, p_safe, p_mass)
     print(f"[OK] Demo seeds: main={seed_main}, ablation={seed_abl}")
-    print("[OK] Saved 7 unified minimalist figures + 14 standalone single-panel figures:")
+    print("[OK] Saved 6 benchmark minimalist figures + 12 standalone single-panel figures:")
     for fp in figs:
         print(f"  - {fp}")
 

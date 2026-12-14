@@ -19,13 +19,13 @@
 
 | 唯一标准名称 | 代码 `key` | 类别 | 对应模型权重（`seed=42` 主线基准） | 固定学术配色 / 线型 / 记号 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`ILOS-PID`** | `ilos_pid` | 经典控制基线 | 经典阻尼 ILOS + 串级 PID 控制器 | 炭灰 `#4B5563` / `-.` / `s` |
-| **`PPO (Calm)`** | `ppo_calm` | 无扰动理想静水 RL 基线 | `runs/calm_ppo_baseline_v2/best_actor.pt` | 深藏青 `#1D3557` / `(0,(3,1.5,1,1.5))` / `^` |
-| **`PPO (Standard)`** | `ppo_standard` | 标准对称观测 RL 基线 | `runs/v6_final_d6_sym_s42/last_actor.pt` | 钢蓝 `#2E6F9E` / `--` / `o` |
-| **`AP-PPO`** | `ap_ppo` | **本文完整方法** | `runs/v6_final_d6_res_pure6_s42/last_actor.pt` | **深海青 `#0F766E` / 粗实线 `-` / `*`** |
-| **`AP-PPO (w/o Aux)`** | `ap_ppo_wo_aux` | 消融：去除隐式物理估计分支 | `runs/v6_final_d6_res_noaux_s42/last_actor.pt` | 暗砖红 `#B53838` / `--` / `h` |
-| **`AP-PPO (w/o Hist.)`** | `ap_ppo_wo_hist` | 消融：去除历史时序观测滑窗 | `runs/v6_final_d6_res_pure6_h1_s42/last_actor.pt` | 暖赭黄 `#C27D1A` / `-.` / `D` |
-| **`AP-PPO (w/o DR)`** | `ap_ppo_wo_dr` | 消融：去除物理域随机化训练 | `runs/v6_final_d6_res_pure6_nodr_s42/last_actor.pt` | 灰紫 `#6D547D` / `:` / `v` |
+| **`ILOS-PID`** | `ilos_pid` | 经典控制基线 | 经典阻尼 ILOS + 串级 PID 控制器 | 冷灰 `#7F8C99` / `-.` / `s` |
+| **`PPO (Calm)`** | `ppo_calm` | 无扰动理想静水 RL 基线 | `runs/calm_ppo_baseline_v2/best_actor.pt` | 褐灰 `#9C755F` / `(0,(3,1.5,1,1.5))` / `^` |
+| **`PPO (Standard)`** | `ppo_standard` | 标准对称观测 RL 基线 | `runs/v6_final_d6_sym_s42/last_actor.pt` | 翡翠海绿 `#2A9D8F` / `--` / `o` |
+| **`AP-PPO`** | `ap_ppo` | **本文完整方法** | `runs/v6_final_d6_res_pure6_s42/last_actor.pt` | **深钴蓝 `#1B5E9E` / 粗实线 `-` / `*`** |
+| **`AP-PPO (w/o Aux)`** | `ap_ppo_wo_aux` | 消融：去除隐式物理估计分支 | `runs/v6_final_d6_res_noaux_s42/last_actor.pt` | 珊瑚朱红 `#D65A47` / `--` / `h` |
+| **`AP-PPO (w/o Hist.)`** | `ap_ppo_wo_hist` | 消融：去除历史时序观测滑窗 | `runs/v6_final_d6_res_pure6_h1_s42/last_actor.pt` | 暖金琥珀 `#DF9A2B` / `-.` / `D` |
+| **`AP-PPO (w/o DR)`** | `ap_ppo_wo_dr` | 消融：去除物理域随机化训练 | `runs/v6_final_d6_res_pure6_nodr_s42/last_actor.pt` | 柔紫罗兰 `#7D69A8` / `:` / `v` |
 
 ---
 
@@ -41,11 +41,14 @@
      - 双联产出：`fig_implicit_estimation.png`
      - 独立单图：`single/implicit_current_scatter.png`、`single/implicit_thrust_tracking.png`
 2. **主对比实验图表（严格 4 个方法：`ILOS-PID`、`PPO (Calm)`、`PPO (Standard)`、`AP-PPO`）**：
-   - 双联产出：`fig_main_performance.png`（双剖面置信带退化趋势图）、`fig_main_safety.png`（终止事件构成 + 接触力 ECDF）、`fig_main_process.png`（90 kg OOD 成对轨迹与时历）；表格：表 1A / 表 2A
-   - 独立单图：`single/main_sr_ribbon.png`、`single/main_safe_ribbon.png`、`single/main_outcome_stack.png`、`single/main_force_ecdf.png`、`single/main_ood_trajectory.png`、`single/main_ood_dynamics.png`
+   - 双联产出：`fig_main_performance.png`（双剖面置信带退化趋势图）、`fig_main_process.png`（90 kg OOD 成对轨迹与时历）；表格：表 1A / 表 2A
+   - 独立单图：`single/main_sr_ribbon.png`、`single/main_safe_ribbon.png`、`single/main_ood_trajectory.png`、`single/main_ood_dynamics.png`
 3. **消融实验图表（严格 4 个方法：`AP-PPO`、`AP-PPO (w/o Aux)`、`AP-PPO (w/o Hist.)`、`AP-PPO (w/o DR)`）**：
-   - 双联产出：`fig_ablation_performance.png`（双剖面置信带退化趋势图）、`fig_ablation_safety.png`（终止事件构成 + 接触力 ECDF）、`fig_ablation_process.png`（90 kg OOD 成对轨迹与时历）、`fig_mass_robustness.png`（船体总重分层鲁棒性）；表格：表 1B / 表 2B
-   - 独立单图：`single/ablation_sr_ribbon.png`、`single/ablation_safe_ribbon.png`、`single/ablation_outcome_stack.png`、`single/ablation_force_ecdf.png`、`single/ablation_ood_trajectory.png`、`single/ablation_ood_dynamics.png`、`single/mass_robustness_sea2.png`、`single/mass_robustness_all.png`
+   - 双联产出：`fig_ablation_performance.png`（双剖面置信带退化趋势图）、`fig_ablation_process.png`（90 kg OOD 成对轨迹与时历）、`fig_mass_robustness.png`（船体总重分层鲁棒性）；表格：表 1B / 表 2B
+   - 独立单图：`single/ablation_sr_ribbon.png`、`single/ablation_safe_ribbon.png`、`single/ablation_ood_trajectory.png`、`single/ablation_ood_dynamics.png`、`single/mass_robustness_sea2.png`、`single/mass_robustness_all.png`
+4. **全谱安全性总览图（按 `AP-PPO` 中轴分隔主对比基线与消融变体，7×7 严格正方形热力矩阵 + 独立纵轴半小提琴雨云分布）**：
+   - 双联产出：`fig_safety_analysis.png`
+   - 独立单图：`single/safety_crash_heatmap.png`、`single/safety_force_raincloud.png`
 
 ---
 

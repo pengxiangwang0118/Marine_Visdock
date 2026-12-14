@@ -18,23 +18,28 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import AutoMinorLocator
 import numpy as np
 
-# 顶刊低饱和度学术色板（色盲友好、黑白打印仍具明度层次）
+# 真实 Nature (NPG) / Science Robotics / Okabe-Ito 顶刊学术色板（高明度区分、色盲友好、零 AI 泥青/蛋黄感）
 PUB_COLORS: dict[str, str] = {
-    "teal": "#0F766E",       # 主方法（深海青）
-    "navy": "#1D3557",       # 深藏青（主力曲线/坐标基准）
-    "steel": "#2E6F9E",      # 钢蓝（对照组/海流）
-    "crimson": "#B53838",    # 暗砖红（碰撞/极限海况）
-    "ochre": "#C27D1A",      # 暖赭黄（消融组/中浪）
-    "plum": "#6D547D",       # 灰紫（第二消融组）
-    "slate": "#4B5563",      # 炭灰（参考基准）
+    "primary": "#1B5E9E",    # 本文核心方法 AP-PPO（Science 深钴蓝）
+    "teal": "#1B5E9E",       # 兼容旧键别名，统一映射至深钴蓝主色
+    "viridian": "#2A9D8F",   # PPO (Standard)（Nature NPG 翡翠海绿）
+    "taupe": "#9C755F",      # PPO (Calm)（Nature NPG 温润褐灰）
+    "navy": "#26466D",       # 经典深藏青（保留给历史海试基准脚本）
+    "steel": "#4A86B8",      # 清透钢蓝（辅助流场/对比参考）
+    "crimson": "#D65A47",    # AP-PPO (w/o Aux)（Nature NPG 珊瑚朱红）
+    "ochre": "#DF9A2B",      # AP-PPO (w/o Hist.) / 180 N 轻触线（Okabe-Ito 暖金琥珀）
+    "plum": "#7D69A8",       # AP-PPO (w/o DR)（Paul Tol 柔紫罗兰）
+    "slate": "#7F8C99",      # ILOS-PID（中性冷灰参考基线）
+    "danger": "#C43E38",     # 顶刊克制深红（400 N 红线 / OOD 标注）
+    "ood_bg": "#FAF1F0",     # 极淡瓷粉底纹（OOD / >400 N 警戒区）
     "muted": "#8C96A0",      # 中浅灰（辅助虚线）
     "grid": "#E6E9EE",       # 极浅实线网格
     "spine": "#2B303A",      # 坐标轴深炭色
-    "sea_bg": "#F6F9FC",     # 港池海图极浅底色
-    "concrete": "#DDE2E8",   # 混凝土码头建筑灰
-    "concrete_ec": "#52606D",
-    "fender": "#BD7228",     # 橡胶护舷克制琥珀棕
-    "fender_ec": "#6E3F10",
+    "sea_bg": "#F7FAFD",     # 港池海图极浅底色
+    "concrete": "#E3E7EE",   # 混凝土码头建筑灰
+    "concrete_ec": "#64748B",
+    "fender": "#C68B4B",     # 橡胶护舷克制暖木棕
+    "fender_ec": "#7A4E1D",
 }
 
 
@@ -157,6 +162,20 @@ def wilson_ci(successes: int, total: int, z: float = 1.96) -> tuple[float, float
     return float(p), float(max(0.0, p - lo)), float(max(0.0, hi - p))
 
 
+def safety_heat_cmap() -> mcolors.LinearSegmentedColormap:
+    """构造无黄调的顶刊单色系碰撞率顺序色谱（瓷白 -> 淡粉雾 -> NPG 珊瑚 -> 深酒红）。"""
+    return mcolors.LinearSegmentedColormap.from_list(
+        "safety_coral_seq",
+        [
+            (0.00, "#F8FAFC"),
+            (0.22, "#F3E5E3"),
+            (0.48, "#E4B2AA"),
+            (0.76, "#CC6B5E"),
+            (1.00, "#9C2E2B"),
+        ],
+    )
+
+
 def marine_wave_cmap() -> mcolors.LinearSegmentedColormap:
     """构造感知均衡的海洋波面高程发散色谱（深海蓝 -> 极淡海白 -> 暖赤陶）。"""
     return mcolors.LinearSegmentedColormap.from_list(
@@ -217,22 +236,22 @@ def draw_harbor_plan(ax: plt.Axes, *, show_origin_label: bool = False) -> None:
             (-1.20, -0.80),
             2.40,
             1.60,
-            facecolor=PUB_COLORS["teal"],
-            alpha=0.09,
-            edgecolor=PUB_COLORS["teal"],
+            facecolor=PUB_COLORS["primary"],
+            alpha=0.08,
+            edgecolor=PUB_COLORS["primary"],
             lw=1.15,
             ls="--",
             zorder=1,
         )
     )
-    ax.plot([-0.26, 0.26], [0.0, 0.0], color=PUB_COLORS["teal"], lw=1.0, zorder=5)
-    ax.plot([0.0, 0.0], [-0.26, 0.26], color=PUB_COLORS["teal"], lw=1.0, zorder=5)
+    ax.plot([-0.26, 0.26], [0.0, 0.0], color=PUB_COLORS["primary"], lw=1.0, zorder=5)
+    ax.plot([0.0, 0.0], [-0.26, 0.26], color=PUB_COLORS["primary"], lw=1.0, zorder=5)
     ax.scatter(
         [0.0],
         [0.0],
         s=26,
         facecolor="#FFFFFF",
-        edgecolor=PUB_COLORS["teal"],
+        edgecolor=PUB_COLORS["primary"],
         lw=1.2,
         zorder=6,
         label="目标泊位中心 (0, 0)" if show_origin_label else None,
