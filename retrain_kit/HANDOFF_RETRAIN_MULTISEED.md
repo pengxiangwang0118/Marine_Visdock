@@ -84,7 +84,7 @@ retrain_kit/
 
 ### 第一步：根治坏种子卡死（先改小开关 + 15 分钟短程实测）
 
-1. **修复第二阶段（KL 刹车瘫痪）**：在 `src/marine_visdock/algos/ppo.py` 与 `scripts/train_ppo.py` 新增可选参数 `--pre-final-min-std`（推荐默认关闭 `0.0` 保持完全向后兼容，重训时传 `0.25` 或 `0.28`）：
+1. **修复第二阶段（KL 刹车瘫痪）**（*待开发补丁：当前 `ppo.py` / `train_ppo.py` 尚未合入，重训前按本节新增即可*）：在 `src/marine_visdock/algos/ppo.py` 与 `scripts/train_ppo.py` 新增可选参数 `--pre-final-min-std`（推荐默认关闭 `0.0` 保持完全向后兼容，重训时传 `0.25` 或 `0.28`）：
    - 机制：仅在进入最终 `wave_mixed` 混合浪阶段**之前**，对 Actor 的 `log_std` 设下界 `log(pre_final_min_std)`；一旦晋级 `wave_mixed`，立即解除托底，让策略后期自然收窄到 `0.08` 精细控船。
    - **关键参数约束（千万别调太大）**：该托底值**绝不能超过 `0.30`**！因为泊位成功判据要求在 `0.40 m / 0.25 m/s` 框内连续稳住 1.5 秒，实测健康种子 `seed=43` 通过 2 级中浪时也需要把 `std` 收敛到 `0.31~0.34` 才能过关；若托底设到 `0.35+`，高斯推力抖动太大反而会让所有种子都卡死在 2 级中浪。
 2. **核查第一阶段（静水退避陷阱）**：先用 `--pre-final-min-std 0.25` 在 `seed=44`、`seed=41` 上各跑 250 轮（约 1.53M 步，云端或本机 15–20 分钟即可看完）：
@@ -191,7 +191,7 @@ python retrain_kit/run_multiseed_parallel.py \
   --out-root runs/retrain_gcp \
   --dry-run
 
-# 确认无误后正式启动（按需替换 --preset 或加 --extra-args "--pre-final-min-std 0.25"）
+# 确认无误后正式启动（注：--pre-final-min-std 需先按第四节第一步完成代码补丁后才可通过 --extra-args 传入）
 python retrain_kit/run_multiseed_parallel.py \
   --preset cloud_ab_aux \
   --seeds 42,43,44 \
