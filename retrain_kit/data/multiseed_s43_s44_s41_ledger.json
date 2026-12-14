@@ -1,0 +1,158 @@
+{
+  "generated_at": "2026-12-14",
+  "note": "Clean verified health cards extracted directly from actual train_summary.json files (global_step fixed, paths synced to reorganized runs/ layout).",
+  "runs": {
+    "seed43_ap_ppo": {
+      "seed": 43,
+      "label": "AP-PPO",
+      "status": "completed",
+      "local_dir": "runs/models/seed43/ap_ppo",
+      "health": {
+        "run_id": "seed43_ap_ppo",
+        "label": "AP-PPO",
+        "elapsed_min": 69.66,
+        "final_stage": "wave_mixed",
+        "final_train_sr_pct": 87.5,
+        "transitions": [
+          "wave_mild@u21(129k)",
+          "wave_moderate@u43(264k)",
+          "wave_mixed@u80(491k)"
+        ],
+        "wave_mixed_upds": 721,
+        "kl_stopped_pct": 8.7,
+        "mean_epochs": 9.79,
+        "tail100_vloss": 0.009,
+        "tail100_ev": 0.944,
+        "end_action_std": 0.089,
+        "best_val56_pct": 89.3,
+        "best_val56_upd": 760,
+        "last_val56_pct": 87.5
+      }
+    },
+    "seed43_ppo_standard": {
+      "seed": 43,
+      "label": "PPO (Standard)",
+      "status": "completed",
+      "local_dir": "runs/models/seed43/ppo_standard",
+      "health": {
+        "run_id": "seed43_ppo_standard",
+        "label": "PPO (Standard)",
+        "elapsed_min": 64.42,
+        "final_stage": "wave_mixed",
+        "final_train_sr_pct": 90.0,
+        "transitions": [
+          "wave_mild@u21(129k)",
+          "wave_moderate@u43(264k)",
+          "wave_mixed@u62(380k)"
+        ],
+        "wave_mixed_upds": 739,
+        "kl_stopped_pct": 3.7,
+        "mean_epochs": 9.91,
+        "tail100_vloss": 0.0224,
+        "tail100_ev": 0.893,
+        "end_action_std": 0.082,
+        "best_val56_pct": 89.3,
+        "best_val56_upd": 800,
+        "last_val56_pct": 89.3
+      }
+    },
+    "seed43_ap_ppo_wo_aux": {
+      "seed": 43,
+      "label": "AP-PPO (w/o Aux)",
+      "status": "completed",
+      "local_dir": "runs/models/seed43/ap_ppo_wo_aux",
+      "health": {
+        "run_id": "seed43_ap_ppo_wo_aux",
+        "label": "AP-PPO (w/o Aux)",
+        "elapsed_min": 67.22,
+        "final_stage": "wave_mixed",
+        "final_train_sr_pct": 95.0,
+        "transitions": [
+          "wave_mild@u21(129k)",
+          "wave_moderate@u43(264k)",
+          "wave_mixed@u91(559k)"
+        ],
+        "wave_mixed_upds": 710,
+        "kl_stopped_pct": 18.9,
+        "mean_epochs": 9.51,
+        "tail100_vloss": 0.0072,
+        "tail100_ev": 0.952,
+        "end_action_std": 0.082,
+        "best_val56_pct": 87.5,
+        "best_val56_upd": 800,
+        "last_val56_pct": 87.5
+      }
+    },
+    "seed43_ap_ppo_wo_dr": {
+      "seed": 43,
+      "label": "AP-PPO (w/o DR)",
+      "status": "completed",
+      "local_dir": "runs/models/seed43/ap_ppo_wo_dr",
+      "health": {
+        "run_id": "seed43_ap_ppo_wo_dr",
+        "label": "AP-PPO (w/o DR)",
+        "elapsed_min": 71.16,
+        "final_stage": "wave_mixed",
+        "final_train_sr_pct": 85.0,
+        "transitions": [
+          "wave_mild@u39(239k)",
+          "wave_moderate@u76(466k)",
+          "wave_mixed@u138(847k)"
+        ],
+        "wave_mixed_upds": 663,
+        "kl_stopped_pct": 25.6,
+        "mean_epochs": 9.2,
+        "tail100_vloss": 0.0083,
+        "tail100_ev": 0.954,
+        "end_action_std": 0.082,
+        "best_val56_pct": 89.3,
+        "best_val56_upd": 680,
+        "last_val56_pct": 87.5
+      }
+    },
+    "seed44_ap_ppo": {
+      "seed": 44,
+      "label": "AP-PPO",
+      "status": "completed_stalled_in_wave_moderate",
+      "local_dir": "runs/archive/multiseed_stalled_diag/ap_ppo_s44",
+      "health": {
+        "run_id": "seed44_ap_ppo",
+        "label": "AP-PPO",
+        "elapsed_min": 72.11,
+        "final_stage": "wave_moderate",
+        "final_train_sr_pct": 55.0,
+        "transitions": [
+          "wave_mild@u96(589k)",
+          "wave_moderate@u210(1290k)"
+        ],
+        "wave_mixed_upds": 0,
+        "kl_stopped_pct": 0.0,
+        "mean_epochs": 0.0,
+        "tail100_vloss": 0.0114,
+        "tail100_ev": 0.953,
+        "end_action_std": 0.101,
+        "best_val56_pct": 55.4,
+        "best_val56_upd": 800,
+        "last_val56_pct": 55.4
+      }
+    },
+    "seed44_ppo_standard": {
+      "seed": 44,
+      "label": "PPO (Standard)",
+      "status": "stopped_diag_upd210_matches_ap_ppo_bit_for_bit",
+      "local_dir": "runs/archive/multiseed_stalled_diag/ppo_standard_s44_stopped",
+      "health": {
+        "note": "Stopped early before train_summary.json export; full stdout preserved in train.log."
+      }
+    },
+    "seed41_ap_ppo": {
+      "seed": 41,
+      "label": "AP-PPO",
+      "status": "stopped_diag_upd195_stalled_in_wave_mild_std013",
+      "local_dir": "runs/archive/multiseed_stalled_diag/ap_ppo_s41_stopped",
+      "health": {
+        "note": "Stopped early before train_summary.json export; full stdout preserved in train.log."
+      }
+    }
+  }
+}

@@ -1,0 +1,2 @@
+# Enforce LF line endings for shell scripts so git archive / Linux GCP VMs never hit CRLF errors
+*.sh text eol=lf
