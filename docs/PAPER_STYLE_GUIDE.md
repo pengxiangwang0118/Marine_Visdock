@@ -29,16 +29,22 @@
 
 ---
 
-## 三、图表与表格严格分组规范（禁止 7 方法混画一张图）
+## 三、图表与表格严格分组及极简版式规范（禁止 7 方法混画一张图与 2×2 大拼盘）
 
-所有对比图、柱状图、帕累托散点图与成对轨迹图必须严格按以下两组分别绘制，每张图固定呈现 **4 个方法**：
+所有对比图、柱状图、曲线图与成对轨迹图必须严格按分组绘制，采用 **独立单图（`figures/single/`，供论文单栏精准插图）** 或 **最多 1×2 同主题紧凑双联图（`figures/`，供通栏并排）**，严禁堆砌 2×2 杂烩组图与图内大段解释文字（子图仅保留简洁 `(a)/(b)` 角标，图例全图唯一且只含标准方法名，详细说明写入论文正文图题 Caption）：
 
-1. **主对比实验图表（4 个方法）**：
+1. **训练收敛与非对称降方差机理图（同 DR 课程 4 条公平曲线）**：
+   `PPO (Standard)`、`AP-PPO (w/o Hist.)`、`AP-PPO (w/o Aux)`、`AP-PPO`
+   - 双联产出：`fig_train_convergence.png`、`fig_train_critic_mechanism.png`
+   - 独立单图：`single/train_return.png`、`single/train_val_sr.png`、`single/train_critic_vloss.png`、`single/train_critic_ev.png`
+2. **主对比实验图表（严格 4 个方法）**：
    `ILOS-PID`、`PPO (Calm)`、`PPO (Standard)`、`AP-PPO`
-   - 对应产出：`fig1_main_sea_state_kpis.png`、`fig2_main_ood_and_trajectories.png`、表 1A / 表 2A。
-2. **消融实验图表（4 个方法）**：
+   - 双联产出：`fig_main_performance.png`、`fig_main_process.png`；表格：表 1A / 表 2A
+   - 独立单图：`single/main_sr_7scenarios.png`、`single/main_safe_7scenarios.png`、`single/main_ood_trajectory.png`、`single/main_ood_dynamics.png`
+3. **消融实验图表（严格 4 个方法）**：
    `AP-PPO`、`AP-PPO (w/o Aux)`、`AP-PPO (w/o Hist.)`、`AP-PPO (w/o DR)`
-   - 对应产出：`fig3_ablation_sea_state_kpis.png`、`fig4_ablation_ood_and_trajectories.png`、表 1B / 表 2B。
+   - 双联产出：`fig_ablation_performance.png`、`fig_ablation_process.png`；表格：表 1B / 表 2B
+   - 独立单图：`single/ablation_sr_7scenarios.png`、`single/ablation_ood_bars.png`、`single/ablation_ood_trajectory.png`、`single/ablation_ood_dynamics.png`
 
 ---
 
