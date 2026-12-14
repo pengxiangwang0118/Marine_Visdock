@@ -1,13 +1,13 @@
-"""模块四统一多海况与超分布 (OOD) 蒙特卡洛基准评测引擎。
+"""多海况与超分布 (OOD) 自主靠泊蒙特卡洛成对基准评测引擎。
 
 特性：
   1. 严格成对随机种子（Common Random Numbers, CRN）：同一测试场景的同一编号回合下，
-     所有对比算法（经典 ILOS+PID、静水 PPO、普通对称 PPO、消融组与本文 28D 特权 PPO）
+     所有对比算法（ILOS-PID、PPO (Calm)、PPO (Standard)、AP-PPO 及其消融变体）
      面对完全一致的初始位姿、随机海浪谱分量、海流、船体参数偏移与传感器噪声种子；
   2. 彻底部署态零特权校验：自动校验每个 RL 模型权重文件仅含 Actor 参数，绝不注入 Critic
-     或特权波浪/载重通道；自动兼容旧版 19D 静水基线模型；
-  3. 完整输出论文规划要求的全部 5 项定量 KPI（含 Wilson 95% 置信区间）并一键导出
-     JSON、CSV 与 Markdown/LaTeX 规范实验数据表。
+     或特权波浪/载重通道；自动兼容历史单帧基线模型；
+  3. 完整输出全部 5 项定量 KPI（含 Wilson 95% 置信区间上下界与半宽），按主对比（4 方法）
+     与消融实验（4 方法）严格分组导出 JSON、CSV 与论文规范 Markdown 统计汇总表。
 """
 
 from __future__ import annotations
@@ -66,20 +66,35 @@ class ScenarioSpec:
     wave_overrides: dict[str, float] | None = None
 
 
+# 主对比实验（严格 4 方法）与消融实验（严格 4 方法）官方分组常量
+MAIN_COMPARISON_KEYS: tuple[str, ...] = (
+    "ilos_pid",
+    "ppo_calm",
+    "ppo_standard",
+    "ap_ppo",
+)
+
+ABLATION_COMPARISON_KEYS: tuple[str, ...] = (
+    "ap_ppo",
+    "ap_ppo_wo_aux",
+    "ap_ppo_wo_hist",
+    "ap_ppo_wo_dr",
+)
+
 DEFAULT_MODULE4_METHODS: tuple[MethodSpec, ...] = (
     MethodSpec(
-        key="classic_pid",
-        label="传统 ILOS+PID 基线",
-        short="传统 PID",
+        key="ilos_pid",
+        label="ILOS-PID",
+        short="ILOS-PID",
         kind="pid",
         color=PUB_COLORS["slate"],
         linestyle="-.",
         linewidth=1.9,
     ),
     MethodSpec(
-        key="calm_ppo",
-        label="静水 PPO 基线 (无波浪训练)",
-        short="静水 PPO",
+        key="ppo_calm",
+        label="PPO (Calm)",
+        short="PPO (Calm)",
         kind="rl",
         actor_path="runs/calm_ppo_baseline_v2/best_actor.pt",
         color=PUB_COLORS["navy"],
@@ -87,44 +102,54 @@ DEFAULT_MODULE4_METHODS: tuple[MethodSpec, ...] = (
         linewidth=1.85,
     ),
     MethodSpec(
-        key="sym_h8_dr",
-        label="对称 PPO (无特权, 8帧+DR)",
-        short="对称 PPO",
+        key="ppo_standard",
+        label="PPO (Standard)",
+        short="PPO (Standard)",
         kind="rl",
-        actor_path="runs/v3_270w_sym_h8_dr/best_actor.pt",
+        actor_path="runs/v6_final_d6_sym_s42/last_actor.pt",
         color=PUB_COLORS["steel"],
         linestyle="--",
         linewidth=2.0,
     ),
     MethodSpec(
-        key="priv_h1_dr",
-        label="消融 1: 去滑窗 (28D+1帧+DR)",
-        short="去滑窗\n(H=1)",
+        key="ap_ppo",
+        label="AP-PPO",
+        short="AP-PPO",
         kind="rl",
-        actor_path="runs/v3_270w_priv_h1_dr/best_actor.pt",
-        color=PUB_COLORS["ochre"],
-        linestyle="-.",
-        linewidth=1.9,
-    ),
-    MethodSpec(
-        key="priv_h8_nodr",
-        label="消融 2: 去域随机 (28D+8帧, 无DR)",
-        short="去域随机\n(无DR)",
-        kind="rl",
-        actor_path="runs/v3_270w_priv_h8_nodr/best_actor.pt",
-        color=PUB_COLORS["plum"],
-        linestyle=":",
-        linewidth=2.1,
-    ),
-    MethodSpec(
-        key="priv_h8_dr",
-        label="本文 28D 特权 PPO (8帧+DR)",
-        short="本文方法\n(28D特权)",
-        kind="rl",
-        actor_path="runs/v3_270w_priv_h8_dr/best_actor.pt",
+        actor_path="runs/v6_final_d6_res_pure6_s42/last_actor.pt",
         color=PUB_COLORS["teal"],
         linestyle="-",
         linewidth=2.45,
+    ),
+    MethodSpec(
+        key="ap_ppo_wo_aux",
+        label="AP-PPO (w/o Aux)",
+        short="AP-PPO (w/o Aux)",
+        kind="rl",
+        actor_path="runs/v6_final_d6_res_noaux_s42/last_actor.pt",
+        color=PUB_COLORS["crimson"],
+        linestyle="--",
+        linewidth=2.0,
+    ),
+    MethodSpec(
+        key="ap_ppo_wo_hist",
+        label="AP-PPO (w/o Hist.)",
+        short="AP-PPO (w/o Hist.)",
+        kind="rl",
+        actor_path="runs/v6_final_d6_res_pure6_h1_s42/last_actor.pt",
+        color=PUB_COLORS["ochre"],
+        linestyle="-.",
+        linewidth=1.95,
+    ),
+    MethodSpec(
+        key="ap_ppo_wo_dr",
+        label="AP-PPO (w/o DR)",
+        short="AP-PPO (w/o DR)",
+        kind="rl",
+        actor_path="runs/v6_final_d6_res_pure6_nodr_s42/last_actor.pt",
+        color=PUB_COLORS["plum"],
+        linestyle=":",
+        linewidth=2.1,
     ),
 )
 
@@ -777,9 +802,21 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
         json.dump(_sanitize(report), f, ensure_ascii=False, indent=2)
 
     # CSV（扁平化全部 5 项 KPI，明确区分 Wilson 95% 置信区间真实上下界与误差棒半宽，便于直接导入 Excel/Origin/LaTeX）
+    def _method_group(mk: str) -> str:
+        in_main = mk in MAIN_COMPARISON_KEYS
+        in_abl = mk in ABLATION_COMPARISON_KEYS
+        if in_main and in_abl:
+            return "both"
+        if in_main:
+            return "main"
+        if in_abl:
+            return "ablation"
+        return "custom"
+
     fieldnames = [
         "scenario",
         "is_ood",
+        "group",
         "method",
         "method_label",
         "n_episodes",
@@ -826,6 +863,7 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
                     {
                         "scenario": sk,
                         "is_ood": bool(scen["is_ood"]),
+                        "group": _method_group(mk),
                         "method": mk,
                         "method_label": m["label"],
                         "n_episodes": d["n_episodes"],
@@ -868,50 +906,69 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
                     }
                 )
 
-    # Markdown 汇总表（论文第四章直接可引用）
-    lines: list[str] = [
-        "# 模块四：多海况对比、消融与超分布 (OOD) 蒙特卡洛评测总表",
-        "",
-        f"- 每场景成对测试样本量：`N = {report['n_episodes_per_scenario']}` 局（总计 `{report['total_episodes']}` 局，全程开启 RTK-GNSS/MEMS-IMU 传感器噪声，零特权部署态校验通过）",
-        f"- 总评测耗时：`{report['elapsed_eval_s']:.1f} s`",
-        "",
-        "## 表 1：各方法在不同海况与 OOD 工况下的靠泊成功率 (%)",
-        "",
-    ]
-    scen_headers = " | ".join(s["short"] for s in report["scenarios"])
-    lines.append(f"| 控制方法 | {scen_headers} | 分布内均值 | OOD 均值 | 全7工况总均 |")
-    lines.append("| :--- | " + " | ".join([":---:"] * (len(report["scenarios"]) + 3)) + " |")
-    for m in report["methods"]:
-        mk = m["key"]
-        cells = [f"{report['metrics'][mk][s['key']]['success_rate']*100:.1f}" for s in report["scenarios"]]
-        agg = report["aggregates"][mk]
-        id_sr = f"{agg['in_distribution']['success_rate']*100:.1f}" if agg["in_distribution"] else "—"
-        ood_sr = f"{agg['ood']['success_rate']*100:.1f}" if agg["ood"] else "—"
-        all_sr = f"{agg['overall']['success_rate']*100:.1f}" if agg["overall"] else "—"
-        lines.append(f"| {m['label']} | {' | '.join(cells)} | {id_sr} | {ood_sr} | **{all_sr}** |")
-
-    lines.extend(
-        [
-            "",
-            "## 表 2：全 7 工况综合五项核心 KPI 对比（全量聚合）",
-            "",
-            "- 口径说明：`安全靠泊率` 严格统计“成功靠泊且全程峰值接触力 ≤ 180 N、无硬撞码头”的回合比例；`推力冲量` 为全回合平均 $\\int(|T_L|+|T_R|)\\,\\mathrm{d}t$（单位 $\\mathrm{N\\cdot s}$），`成功冲量 / 成功平滑` 为仅成功回合子集均值。",
-            "",
-            "| 控制方法 | 成功率 SR (%) | 碰撞/失控率 (%) | 安全靠泊率 (%) | 终端位置误差 (m) | 成功航向误差 (°) | 平均峰值接触力 (N) | P95 峰值力 (N) | 平均成功耗时 (s) | 推力冲量 (N·s) | 成功冲量 (N·s) | 动作平滑度 | 成功平滑度 |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
-        ]
+    # Markdown 规范汇总表（严格按 4 方法主对比 vs 4 方法消融分组，禁止 7 方法混表）
+    method_by_key = {m["key"]: m for m in report["methods"]}
+    has_split_groups = all(k in method_by_key for k in MAIN_COMPARISON_KEYS) and all(
+        k in method_by_key for k in ABLATION_COMPARISON_KEYS
     )
-    for m in report["methods"]:
-        mk = m["key"]
-        a = report["aggregates"][mk]["overall"]
-        lines.append(
-            f"| {m['label']} | {a['success_rate']*100:.1f} | {a['crash_rate']*100:.1f} | "
-            f"{a['safe_contact_rate']*100:.1f} | {a['mean_final_dist_m']:.2f} | "
-            f"{_fmt_num(a['mean_succ_yaw_deg'], 1)} | {a['mean_peak_force_n']:.0f} | "
-            f"{a['p95_peak_force_n']:.0f} | {_fmt_num(a['mean_succ_dur_s'], 1)} | "
-            f"{a['mean_energy']:.0f} | {_fmt_num(a.get('mean_succ_energy', float('nan')), 0)} | "
-            f"{a['mean_smoothness']:.1f} | {_fmt_num(a.get('mean_succ_smoothness', float('nan')), 1)} |"
+
+    def _append_sr_table(title: str, sub_methods: list[dict[str, Any]]) -> None:
+        lines.extend(["", f"## {title}", ""])
+        scen_headers = " | ".join(s["short"] for s in report["scenarios"])
+        lines.append(f"| 控制方法 | {scen_headers} | 分布内均值 | OOD 均值 | 全7工况总均 |")
+        lines.append("| :--- | " + " | ".join([":---:"] * (len(report["scenarios"]) + 3)) + " |")
+        for m in sub_methods:
+            mk = m["key"]
+            cells = [
+                f"{report['metrics'][mk][s['key']]['success_rate']*100:.1f}"
+                for s in report["scenarios"]
+            ]
+            agg = report["aggregates"][mk]
+            id_sr = f"{agg['in_distribution']['success_rate']*100:.1f}" if agg["in_distribution"] else "—"
+            ood_sr = f"{agg['ood']['success_rate']*100:.1f}" if agg["ood"] else "—"
+            all_sr = f"{agg['overall']['success_rate']*100:.1f}" if agg["overall"] else "—"
+            lines.append(f"| {m['label']} | {' | '.join(cells)} | {id_sr} | {ood_sr} | **{all_sr}** |")
+
+    def _append_kpi_table(title: str, sub_methods: list[dict[str, Any]]) -> None:
+        lines.extend(
+            [
+                "",
+                f"## {title}",
+                "",
+                "| 控制方法 | 成功率 SR (%) | 碰撞/失控率 (%) | 安全靠泊率 (%) | 终端位置误差 (m) | 成功航向误差 (°) | 平均峰值接触力 (N) | P95 峰值力 (N) | 平均成功耗时 (s) | 推力冲量 (N·s) | 成功冲量 (N·s) | 动作平滑度 | 成功平滑度 |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            ]
         )
+        for m in sub_methods:
+            mk = m["key"]
+            a = report["aggregates"][mk]["overall"]
+            lines.append(
+                f"| {m['label']} | {a['success_rate']*100:.1f} | {a['crash_rate']*100:.1f} | "
+                f"{a['safe_contact_rate']*100:.1f} | {a['mean_final_dist_m']:.2f} | "
+                f"{_fmt_num(a['mean_succ_yaw_deg'], 1)} | {a['mean_peak_force_n']:.0f} | "
+                f"{a['p95_peak_force_n']:.0f} | {_fmt_num(a['mean_succ_dur_s'], 1)} | "
+                f"{a['mean_energy']:.0f} | {_fmt_num(a.get('mean_succ_energy', float('nan')), 0)} | "
+                f"{a['mean_smoothness']:.1f} | {_fmt_num(a.get('mean_succ_smoothness', float('nan')), 1)} |"
+            )
+
+    lines: list[str] = [
+        "# 多海况与超分布 (OOD) 自主靠泊成对蒙特卡洛评测汇总表",
+        "",
+        "- 本文完整方法：`AP-PPO`（融合隐式物理估计的非对称特权近端策略优化算法，Asymmetric Privileged PPO）。",
+        f"- 评测协议：每工况成对测试样本量 `N = {report['n_episodes_per_scenario']}` 局（共 `{report['total_episodes']}` 局），全程开启 RTK-GNSS/MEMS-IMU 传感器测量噪声，部署态严格通过零特权解耦核验。",
+        "- 指标口径：`安全靠泊率` 严格统计“成功停稳靠泊且全程峰值接触力 ≤ 180 N、无硬撞码头”的回合比例；`推力冲量` 为全回合平均 $\\int(|T_L|+|T_R|)\\,\\mathrm{d}t$（单位 $\\mathrm{N\\cdot s}$），`成功冲量 / 成功平滑度` 为仅成功回合子集均值。",
+    ]
+
+    if has_split_groups:
+        main_methods = [method_by_key[k] for k in MAIN_COMPARISON_KEYS]
+        ablation_methods = [method_by_key[k] for k in ABLATION_COMPARISON_KEYS]
+        _append_sr_table("表 1A：主对比实验在不同海况与超分布 (OOD) 工况下的靠泊成功率 (%)", main_methods)
+        _append_kpi_table("表 2A：主对比实验全 7 工况综合五项核心 KPI 汇总", main_methods)
+        _append_sr_table("表 1B：消融实验在不同海况与超分布 (OOD) 工况下的靠泊成功率 (%)", ablation_methods)
+        _append_kpi_table("表 2B：消融实验全 7 工况综合五项核心 KPI 汇总", ablation_methods)
+    else:
+        _append_sr_table("表 1：各方法在不同海况与超分布 (OOD) 工况下的靠泊成功率 (%)", report["methods"])
+        _append_kpi_table("表 2：全 7 工况综合五项核心 KPI 汇总", report["methods"])
 
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {"json": json_path, "csv": csv_path, "markdown": md_path}

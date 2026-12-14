@@ -8,6 +8,9 @@ import numpy as np
 from marine_visdock.algos import ClassicLOSPIDController
 from marine_visdock.envs import USVBerthingEnv
 from marine_visdock.eval import (
+    ABLATION_COMPARISON_KEYS,
+    DEFAULT_MODULE4_METHODS,
+    MAIN_COMPARISON_KEYS,
     OOD_DEGRADED_PLANT_OVERRIDES,
     MethodSpec,
     ScenarioSpec,
@@ -141,5 +144,31 @@ def test_benchmark_mini_pipeline_and_exports(tmp_path: Path) -> None:
     csv_text = paths["csv"].read_text(encoding="utf-8-sig")
     assert "classic_pid" in csv_text
     csv_header = csv_text.splitlines()[0]
-    for col in ("sr_ci_lower_pct", "sr_ci_upper_pct", "sr_ci_err_low_pct", "sr_ci_err_high_pct", "mean_succ_energy", "mean_succ_smoothness"):
+    for col in ("group", "sr_ci_lower_pct", "sr_ci_upper_pct", "sr_ci_err_low_pct", "sr_ci_err_high_pct", "mean_succ_energy", "mean_succ_smoothness"):
         assert col in csv_header, f"Missing CSV column: {col}"
+
+
+def test_paper_terminology_and_group_contract() -> None:
+    """校验全套方法命名与主对比/消融 4 方法分组严格遵守 docs/PAPER_STYLE_GUIDE.md。"""
+    expected = {
+        "ilos_pid": "ILOS-PID",
+        "ppo_calm": "PPO (Calm)",
+        "ppo_standard": "PPO (Standard)",
+        "ap_ppo": "AP-PPO",
+        "ap_ppo_wo_aux": "AP-PPO (w/o Aux)",
+        "ap_ppo_wo_hist": "AP-PPO (w/o Hist.)",
+        "ap_ppo_wo_dr": "AP-PPO (w/o DR)",
+    }
+    by_key = {m.key: m for m in DEFAULT_MODULE4_METHODS}
+    assert set(by_key.keys()) == set(expected.keys())
+    for k, lbl in expected.items():
+        assert by_key[k].label == lbl
+        assert by_key[k].short == lbl
+
+    assert MAIN_COMPARISON_KEYS == ("ilos_pid", "ppo_calm", "ppo_standard", "ap_ppo")
+    assert ABLATION_COMPARISON_KEYS == ("ap_ppo", "ap_ppo_wo_aux", "ap_ppo_wo_hist", "ap_ppo_wo_dr")
+
+    forbidden = ("冠军", "静水", "对称", "无辅助", "去滑窗", "去域随机", "pure6", "D6", "s42", "28D")
+    for m in DEFAULT_MODULE4_METHODS:
+        for bad in forbidden:
+            assert bad not in m.label and bad not in m.short, f"Forbidden term '{bad}' found in {m}"

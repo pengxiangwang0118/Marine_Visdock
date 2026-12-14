@@ -1,8 +1,10 @@
-"""模块四统一多海况与 OOD 基准评测导出入口。"""
+"""多海况与超分布 (OOD) 自主靠泊蒙特卡洛基准评测导出入口。"""
 
 from marine_visdock.eval.benchmark import (
+    ABLATION_COMPARISON_KEYS,
     DEFAULT_MODULE4_METHODS,
     DEFAULT_MODULE4_SCENARIOS,
+    MAIN_COMPARISON_KEYS,
     OOD_DEGRADED_PLANT_OVERRIDES,
     MethodSpec,
     ScenarioSpec,
@@ -13,8 +15,10 @@ from marine_visdock.eval.benchmark import (
 )
 
 __all__ = [
+    "ABLATION_COMPARISON_KEYS",
     "DEFAULT_MODULE4_METHODS",
     "DEFAULT_MODULE4_SCENARIOS",
+    "MAIN_COMPARISON_KEYS",
     "OOD_DEGRADED_PLANT_OVERRIDES",
     "MethodSpec",
     "ScenarioSpec",
