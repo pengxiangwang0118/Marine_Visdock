@@ -395,18 +395,22 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
             done = bool(term or trunc)
 
         ev = str(info["event"])
+        is_succ = bool(ev == "success")
         peak_f = float(max(info["max_fender_force_ep_n"], info["max_dock_force_ep_n"]))
         hard_dock = bool(info["max_dock_force_ep_n"] >= 25.0 or ev == "dock_crash")
-        safe_contact = bool((peak_f <= 180.0) and (not hard_dock))
+        no_heavy_contact = bool((peak_f <= 180.0) and (not hard_dock))
+        # 安全轻触靠泊率严格要求“既成功停稳、又全程峰值力 <= 180 N 且无硬撞码头”，防止超时漂离虚高
+        safe_contact = bool(is_succ and no_heavy_contact)
         episodes.append(
             {
                 "seed": ep_seed,
                 "event": ev,
-                "success": bool(ev == "success"),
+                "success": is_succ,
                 "crash": bool("crash" in ev or ev in ("capsize", "out_of_bounds")),
                 "timeout": bool(ev == "timeout"),
                 "hard_dock_hit": hard_dock,
                 "safe_contact": safe_contact,
+                "no_heavy_contact": no_heavy_contact,
                 "return": ep_ret,
                 "final_dist_m": float(info["dist_m"]),
                 "final_yaw_deg": float(info["yaw_err_deg"]),
@@ -430,6 +434,7 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
     n_timeout = sum(1 for e in episodes if e["timeout"])
     n_hard = sum(1 for e in episodes if e["hard_dock_hit"])
     n_safe = sum(1 for e in episodes if e["safe_contact"])
+    n_no_heavy = sum(1 for e in episodes if e["no_heavy_contact"])
     sr, sr_lo, sr_hi = wilson_ci(n_succ, n)
     cr, cr_lo, cr_hi = wilson_ci(n_crash, n)
     succ_eps = [e for e in episodes if e["success"]]
@@ -441,16 +446,20 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
         "timeout_count": n_timeout,
         "hard_dock_hits": n_hard,
         "safe_contact_count": n_safe,
-        # KPI 1: 可靠性
+        "no_heavy_contact_count": n_no_heavy,
+        # KPI 1: 可靠性（sr_ci_low/high 为误差棒半宽，sr_ci_lower/upper 为真实 95% Wilson 上下界）
         "success_rate": float(sr),
         "sr_ci_low": float(sr_lo),
         "sr_ci_high": float(sr_hi),
+        "sr_ci_lower": float(max(0.0, sr - sr_lo)),
+        "sr_ci_upper": float(min(1.0, sr + sr_hi)),
         "crash_rate": float(cr),
         "crash_ci_low": float(cr_lo),
         "crash_ci_high": float(cr_hi),
         "timeout_rate": float(n_timeout / n) if n else 0.0,
         "hard_dock_hit_rate": float(n_hard / n) if n else 0.0,
         "safe_contact_rate": float(n_safe / n) if n else 0.0,
+        "no_heavy_contact_rate": float(n_no_heavy / n) if n else 0.0,
         # KPI 2: 终端靠泊精度
         "mean_final_dist_m": float(np.mean([e["final_dist_m"] for e in episodes])),
         "mean_final_yaw_deg": float(np.mean([e["final_yaw_deg"] for e in episodes])),
@@ -462,6 +471,9 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
         ),
         # KPI 3: 碰撞与横摇安全性
         "mean_peak_force_n": float(np.mean([e["peak_force_n"] for e in episodes])),
+        "mean_succ_peak_force_n": (
+            float(np.mean([e["peak_force_n"] for e in succ_eps])) if succ_eps else float("nan")
+        ),
         "p95_peak_force_n": float(np.percentile([e["peak_force_n"] for e in episodes], 95)),
         "mean_peak_tilt_deg": float(np.mean([e["peak_tilt_deg"] for e in episodes])),
         # KPI 4: 靠泊效率
@@ -469,9 +481,15 @@ def _eval_pair_worker(task: tuple[dict[str, Any], dict[str, Any], int]) -> tuple
             float(np.mean([e["duration_s"] for e in succ_eps])) if succ_eps else float("nan")
         ),
         "mean_all_dur_s": float(np.mean([e["duration_s"] for e in episodes])),
-        # KPI 5: 能耗、平滑度与综合回报
+        # KPI 5: 推力冲量能耗 int(|T_L|+|T_R|)dt (N*s)、动作平滑度与综合回报（含仅成功子集）
         "mean_energy": float(np.mean([e["energy"] for e in episodes])),
+        "mean_succ_energy": (
+            float(np.mean([e["energy"] for e in succ_eps])) if succ_eps else float("nan")
+        ),
         "mean_smoothness": float(np.mean([e["smoothness"] for e in episodes])),
+        "mean_succ_smoothness": (
+            float(np.mean([e["smoothness"] for e in succ_eps])) if succ_eps else float("nan")
+        ),
         "mean_return": float(np.mean([e["return"] for e in episodes])),
         "episodes": episodes,
     }
@@ -551,6 +569,7 @@ def run_module4_benchmark(
         n_succ = sum(1 for e in eps_all if e["success"])
         n_crash = sum(1 for e in eps_all if e["crash"])
         n_safe = sum(1 for e in eps_all if e["safe_contact"])
+        n_no_heavy = sum(1 for e in eps_all if e.get("no_heavy_contact", e["safe_contact"]))
         sr, sr_lo, sr_hi = wilson_ci(n_succ, n_tot)
         succ_eps = [e for e in eps_all if e["success"]]
         return {
@@ -559,8 +578,11 @@ def run_module4_benchmark(
             "success_rate": float(sr),
             "sr_ci_low": float(sr_lo),
             "sr_ci_high": float(sr_hi),
+            "sr_ci_lower": float(max(0.0, sr - sr_lo)),
+            "sr_ci_upper": float(min(1.0, sr + sr_hi)),
             "crash_rate": float(n_crash / n_tot) if n_tot else 0.0,
             "safe_contact_rate": float(n_safe / n_tot) if n_tot else 0.0,
+            "no_heavy_contact_rate": float(n_no_heavy / n_tot) if n_tot else 0.0,
             "mean_final_dist_m": float(np.mean([e["final_dist_m"] for e in eps_all])),
             "mean_final_yaw_deg": float(np.mean([e["final_yaw_deg"] for e in eps_all])),
             "mean_succ_dist_cm": (
@@ -570,12 +592,22 @@ def run_module4_benchmark(
                 float(np.mean([e["final_yaw_deg"] for e in succ_eps])) if succ_eps else float("nan")
             ),
             "mean_peak_force_n": float(np.mean([e["peak_force_n"] for e in eps_all])),
+            "mean_succ_peak_force_n": (
+                float(np.mean([e["peak_force_n"] for e in succ_eps])) if succ_eps else float("nan")
+            ),
             "p95_peak_force_n": float(np.percentile([e["peak_force_n"] for e in eps_all], 95)),
             "mean_succ_dur_s": (
                 float(np.mean([e["duration_s"] for e in succ_eps])) if succ_eps else float("nan")
             ),
+            "mean_all_dur_s": float(np.mean([e["duration_s"] for e in eps_all])),
             "mean_energy": float(np.mean([e["energy"] for e in eps_all])),
+            "mean_succ_energy": (
+                float(np.mean([e["energy"] for e in succ_eps])) if succ_eps else float("nan")
+            ),
             "mean_smoothness": float(np.mean([e["smoothness"] for e in eps_all])),
+            "mean_succ_smoothness": (
+                float(np.mean([e["smoothness"] for e in succ_eps])) if succ_eps else float("nan")
+            ),
         }
 
     aggregates: dict[str, Any] = {}
@@ -744,7 +776,7 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
     with json_path.open("w", encoding="utf-8") as f:
         json.dump(_sanitize(report), f, ensure_ascii=False, indent=2)
 
-    # CSV（扁平化全部 5 项 KPI，便于直接导入 Excel/Origin/LaTeX）
+    # CSV（扁平化全部 5 项 KPI，明确区分 Wilson 95% 置信区间真实上下界与误差棒半宽，便于直接导入 Excel/Origin/LaTeX）
     fieldnames = [
         "scenario",
         "is_ood",
@@ -752,22 +784,28 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
         "method_label",
         "n_episodes",
         "success_rate_pct",
-        "sr_ci_low_pct",
-        "sr_ci_high_pct",
+        "sr_ci_lower_pct",
+        "sr_ci_upper_pct",
+        "sr_ci_err_low_pct",
+        "sr_ci_err_high_pct",
         "crash_rate_pct",
         "timeout_rate_pct",
         "hard_dock_hit_rate_pct",
         "safe_contact_rate_pct",
+        "no_heavy_contact_rate_pct",
         "mean_final_dist_m",
         "mean_final_yaw_deg",
         "mean_succ_dist_cm",
         "mean_succ_yaw_deg",
         "mean_peak_force_n",
+        "mean_succ_peak_force_n",
         "p95_peak_force_n",
         "mean_peak_tilt_deg",
         "mean_succ_dur_s",
         "mean_energy",
+        "mean_succ_energy",
         "mean_smoothness",
+        "mean_succ_smoothness",
         "mean_return",
     ]
     with csv_path.open("w", encoding="utf-8-sig", newline="") as f:
@@ -778,6 +816,12 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
             for m in report["methods"]:
                 mk = m["key"]
                 d = report["metrics"][mk][sk]
+                sr_ci_lower = d.get("sr_ci_lower", max(0.0, d["success_rate"] - d["sr_ci_low"]))
+                sr_ci_upper = d.get("sr_ci_upper", min(1.0, d["success_rate"] + d["sr_ci_high"]))
+                no_heavy_rate = d.get("no_heavy_contact_rate", d["safe_contact_rate"])
+                succ_pf = d.get("mean_succ_peak_force_n", float("nan"))
+                succ_en = d.get("mean_succ_energy", float("nan"))
+                succ_sm = d.get("mean_succ_smoothness", float("nan"))
                 writer.writerow(
                     {
                         "scenario": sk,
@@ -786,12 +830,15 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
                         "method_label": m["label"],
                         "n_episodes": d["n_episodes"],
                         "success_rate_pct": round(d["success_rate"] * 100.0, 2),
-                        "sr_ci_low_pct": round(d["sr_ci_low"] * 100.0, 2),
-                        "sr_ci_high_pct": round(d["sr_ci_high"] * 100.0, 2),
+                        "sr_ci_lower_pct": round(sr_ci_lower * 100.0, 2),
+                        "sr_ci_upper_pct": round(sr_ci_upper * 100.0, 2),
+                        "sr_ci_err_low_pct": round(d["sr_ci_low"] * 100.0, 2),
+                        "sr_ci_err_high_pct": round(d["sr_ci_high"] * 100.0, 2),
                         "crash_rate_pct": round(d["crash_rate"] * 100.0, 2),
                         "timeout_rate_pct": round(d["timeout_rate"] * 100.0, 2),
                         "hard_dock_hit_rate_pct": round(d["hard_dock_hit_rate"] * 100.0, 2),
                         "safe_contact_rate_pct": round(d["safe_contact_rate"] * 100.0, 2),
+                        "no_heavy_contact_rate_pct": round(no_heavy_rate * 100.0, 2),
                         "mean_final_dist_m": round(d["mean_final_dist_m"], 4),
                         "mean_final_yaw_deg": round(d["mean_final_yaw_deg"], 2),
                         "mean_succ_dist_cm": (
@@ -801,13 +848,22 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
                             "" if np.isnan(d["mean_succ_yaw_deg"]) else round(d["mean_succ_yaw_deg"], 2)
                         ),
                         "mean_peak_force_n": round(d["mean_peak_force_n"], 1),
+                        "mean_succ_peak_force_n": (
+                            "" if np.isnan(succ_pf) else round(succ_pf, 1)
+                        ),
                         "p95_peak_force_n": round(d["p95_peak_force_n"], 1),
                         "mean_peak_tilt_deg": round(d["mean_peak_tilt_deg"], 2),
                         "mean_succ_dur_s": (
                             "" if np.isnan(d["mean_succ_dur_s"]) else round(d["mean_succ_dur_s"], 2)
                         ),
                         "mean_energy": round(d["mean_energy"], 1),
+                        "mean_succ_energy": (
+                            "" if np.isnan(succ_en) else round(succ_en, 1)
+                        ),
                         "mean_smoothness": round(d["mean_smoothness"], 2),
+                        "mean_succ_smoothness": (
+                            "" if np.isnan(succ_sm) else round(succ_sm, 2)
+                        ),
                         "mean_return": round(d["mean_return"], 3),
                     }
                 )
@@ -839,8 +895,10 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
             "",
             "## 表 2：全 7 工况综合五项核心 KPI 对比（全量聚合）",
             "",
-            "| 控制方法 | 成功率 SR (%) | 碰撞/失控率 (%) | 安全接触率 (%) | 终端位置误差 (m) | 成功航向误差 (°) | 平均峰值接触力 (N) | P95 峰值力 (N) | 平均成功耗时 (s) | 推力能耗指标 | 动作平滑度 |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "- 口径说明：`安全靠泊率` 严格统计“成功靠泊且全程峰值接触力 ≤ 180 N、无硬撞码头”的回合比例；`推力冲量` 为全回合平均 $\\int(|T_L|+|T_R|)\\,\\mathrm{d}t$（单位 $\\mathrm{N\\cdot s}$），`成功冲量 / 成功平滑` 为仅成功回合子集均值。",
+            "",
+            "| 控制方法 | 成功率 SR (%) | 碰撞/失控率 (%) | 安全靠泊率 (%) | 终端位置误差 (m) | 成功航向误差 (°) | 平均峰值接触力 (N) | P95 峰值力 (N) | 平均成功耗时 (s) | 推力冲量 (N·s) | 成功冲量 (N·s) | 动作平滑度 | 成功平滑度 |",
+            "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
     )
     for m in report["methods"]:
@@ -851,7 +909,8 @@ def export_benchmark_outputs(report: dict[str, Any], out_dir: Path) -> dict[str,
             f"{a['safe_contact_rate']*100:.1f} | {a['mean_final_dist_m']:.2f} | "
             f"{_fmt_num(a['mean_succ_yaw_deg'], 1)} | {a['mean_peak_force_n']:.0f} | "
             f"{a['p95_peak_force_n']:.0f} | {_fmt_num(a['mean_succ_dur_s'], 1)} | "
-            f"{a['mean_energy']:.0f} | {a['mean_smoothness']:.1f} |"
+            f"{a['mean_energy']:.0f} | {_fmt_num(a.get('mean_succ_energy', float('nan')), 0)} | "
+            f"{a['mean_smoothness']:.1f} | {_fmt_num(a.get('mean_succ_smoothness', float('nan')), 1)} |"
         )
 
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

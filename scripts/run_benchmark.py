@@ -244,7 +244,7 @@ def plot_figure1_sea_state_kpis(report: dict[str, Any], out_path: Path) -> None:
     ax_b.set_ylabel("平均终端位置误差 (m)")
     set_panel_title(ax_b, "(b)", "平均终端定位误差随海况演变（全回合含未达标样本）")
 
-    # ---------- Panel (c): 安全轻触靠泊率（峰值接触力 <= 180 N 且无硬撞码头） ----------
+    # ---------- Panel (c): 安全轻触成功靠泊率（成功且峰值接触力 <= 180 N、无硬撞码头） ----------
     ax_c = fig.add_subplot(gs[1, 0])
     style_ax(ax_c, grid_axis="y", minor_x=False, minor_y=True)
     for i, m in enumerate(methods):
@@ -264,8 +264,8 @@ def plot_figure1_sea_state_kpis(report: dict[str, Any], out_path: Path) -> None:
     ax_c.set_xticks(x_idx)
     ax_c.set_xticklabels(x_labels, fontsize=9.2)
     ax_c.set_ylim(0.0, 112.0)
-    ax_c.set_ylabel("安全接触率 (%)")
-    set_panel_title(ax_c, "(c)", r"护舷防撞安全性（峰值接触力 $\leq 180\ \mathrm{N}$ 且无硬撞码头）")
+    ax_c.set_ylabel("安全靠泊率 (%)")
+    set_panel_title(ax_c, "(c)", r"安全轻触成功靠泊率（成功且峰值接触力 $\leq 180\ \mathrm{N}$、无硬撞码头）")
 
     # ---------- Panel (d): 综合控制效率与能耗帕累托图（全 7 工况聚合） ----------
     ax_d = fig.add_subplot(gs[1, 1])
@@ -278,7 +278,7 @@ def plot_figure1_sea_state_kpis(report: dict[str, Any], out_path: Path) -> None:
         e_v = float(agg["mean_energy"])
         dur_v = agg["mean_succ_dur_s"]
         if dur_v is None or np.isnan(dur_v):
-            dur_v = float(agg["mean_all_dur_s"])
+            dur_v = float(agg.get("mean_all_dur_s", 35.0))
         else:
             dur_v = float(dur_v)
         sm_v = float(agg["mean_smoothness"])
@@ -357,9 +357,9 @@ def plot_figure1_sea_state_kpis(report: dict[str, Any], out_path: Path) -> None:
             zorder=8,
         )
 
-    ax_d.set_xlabel(r"平均推进器能耗指标 $\sum (a_L^2 + a_R^2)$")
+    ax_d.set_xlabel(r"平均推力冲量 $\int (|T_L| + |T_R|)\,\mathrm{d}t\ (\mathrm{N\cdot s})$")
     ax_d.set_ylabel("平均成功靠泊耗时 (s)")
-    set_panel_title(ax_d, "(d)", "全 7 工况综合效率—能耗权衡（左下角更优，括号附总 SR 与平滑度）")
+    set_panel_title(ax_d, "(d)", "全 7 工况综合效率—冲量能耗权衡（左下角更优，标注总 SR 与平滑度）")
 
     fig.savefig(out_path, dpi=150)
     plt.close(fig)

@@ -119,8 +119,27 @@ def test_benchmark_mini_pipeline_and_exports(tmp_path: Path) -> None:
     assert "ood_mini" in report["metrics"]["classic_pid"]
     assert "overall" in report["aggregates"]["classic_pid"]
 
+    # 校验修复后的 KPI 契约：safe_contact 必须隐含 success，Wilson 上下界合法，聚合含 mean_all_dur_s 与成功子集指标
+    for sk in ("calm_mini", "ood_mini"):
+        sc_m = report["metrics"]["classic_pid"][sk]
+        for ep in sc_m["episodes"]:
+            assert (not ep["safe_contact"]) or ep["success"], "safe_contact must require success"
+        assert 0.0 <= sc_m["sr_ci_lower"] <= sc_m["success_rate"] <= sc_m["sr_ci_upper"] <= 1.0
+        assert np.isclose(sc_m["sr_ci_lower"], max(0.0, sc_m["success_rate"] - sc_m["sr_ci_low"]))
+        assert np.isclose(sc_m["sr_ci_upper"], min(1.0, sc_m["success_rate"] + sc_m["sr_ci_high"]))
+        assert sc_m["safe_contact_rate"] <= sc_m["success_rate"] + 1e-12
+        assert sc_m["safe_contact_rate"] <= sc_m["no_heavy_contact_rate"] + 1e-12
+
+    overall = report["aggregates"]["classic_pid"]["overall"]
+    for key in ("mean_all_dur_s", "mean_succ_energy", "mean_succ_smoothness", "mean_succ_peak_force_n", "sr_ci_lower", "sr_ci_upper"):
+        assert key in overall, f"Missing aggregate key: {key}"
+
     paths = export_benchmark_outputs(report, tmp_path)
     assert paths["json"].exists()
     assert paths["csv"].exists()
     assert paths["markdown"].exists()
-    assert "classic_pid" in paths["csv"].read_text(encoding="utf-8-sig")
+    csv_text = paths["csv"].read_text(encoding="utf-8-sig")
+    assert "classic_pid" in csv_text
+    csv_header = csv_text.splitlines()[0]
+    for col in ("sr_ci_lower_pct", "sr_ci_upper_pct", "sr_ci_err_low_pct", "sr_ci_err_high_pct", "mean_succ_energy", "mean_succ_smoothness"):
+        assert col in csv_header, f"Missing CSV column: {col}"
