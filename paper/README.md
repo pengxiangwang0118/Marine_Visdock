@@ -24,7 +24,15 @@ paper/
 ├── tables/             # 论文定量实验表格与 CSV 原始数据
 │   ├── module4_kpi_tables.md           # 表 1A/2A（主对比）与 表 1B/2B（消融）可直接转入正文
 │   └── module4_kpi_summary.csv         # 完整数值 CSV
-├── media/              # 预留：模块 5 三维动态波浪对比视频（.mp4）与 3D 靠泊关键帧序列图
+├── media/              # 模块 5 三维动态波浪对比视频（1080p@20fps）与 3D 靠泊关键帧序列图（双渲染版本并行交付）
+│   ├── blender/        # Blender 4.5 Cycles OptiX 真实透光海水光追版（4 条对比视频 + 2 张 2400px 关键帧图）
+│   │   ├── video_01_ood_degraded_main.mp4          # 90 kg 超载退化 + 2 级中浪：主对比四方法 2×2 同波浪对比
+│   │   ├── video_02_extreme_ood_main.mp4           # 4 级极端浪流：主对比四方法 2×2 抗浪对比
+│   │   ├── video_03_ood_degraded_ablation.mp4      # 90 kg 超载退化 + 2 级中浪：消融四方法 2×2 对比
+│   │   ├── video_04_ap_ppo_dual_view_showcase.mp4  # AP-PPO 4 级极端浪流：全景 + 船尾追拍双视角特写
+│   │   ├── fig_3d_keyframes_ap_ppo.png             # AP-PPO 极端浪流靠泊 1×4 3D 关键帧序列图
+│   │   └── fig_3d_compare_ood_final.png            # 主对比四方法终态 1×4 3D 停泊对比图
+│   └── mujoco/         # MuJoCo 科研仿真风格版（同配置、同回放帧数的 4 条对比视频 + 2 张关键帧图）
 └── defense/            # 预留：毕业答辩 PPT、答辩讲稿与演示视频精选
 ```
 
