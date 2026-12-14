@@ -33,18 +33,19 @@
 
 所有对比图、柱状图、曲线图与成对轨迹图必须严格按分组绘制，采用 **独立单图（`figures/single/`，供论文单栏精准插图）** 或 **最多 1×2 同主题紧凑双联图（`figures/`，供通栏并排）**，严禁堆砌 2×2 杂烩组图与图内大段解释文字（子图仅保留简洁 `(a)/(b)` 角标，图例全图唯一且只含标准方法名，详细说明写入论文正文图题 Caption）：
 
-1. **训练收敛与非对称降方差机理图（同 DR 课程 4 条公平曲线）**：
-   `PPO (Standard)`、`AP-PPO (w/o Hist.)`、`AP-PPO (w/o Aux)`、`AP-PPO`
-   - 双联产出：`fig_train_convergence.png`、`fig_train_critic_mechanism.png`
-   - 独立单图：`single/train_return.png`、`single/train_val_sr.png`、`single/train_critic_vloss.png`、`single/train_critic_ev.png`
-2. **主对比实验图表（严格 4 个方法）**：
-   `ILOS-PID`、`PPO (Calm)`、`PPO (Standard)`、`AP-PPO`
-   - 双联产出：`fig_main_performance.png`、`fig_main_process.png`；表格：表 1A / 表 2A
-   - 独立单图：`single/main_sr_7scenarios.png`、`single/main_safe_7scenarios.png`、`single/main_ood_trajectory.png`、`single/main_ood_dynamics.png`
-3. **消融实验图表（严格 4 个方法）**：
-   `AP-PPO`、`AP-PPO (w/o Aux)`、`AP-PPO (w/o Hist.)`、`AP-PPO (w/o DR)`
-   - 双联产出：`fig_ablation_performance.png`、`fig_ablation_process.png`；表格：表 1B / 表 2B
-   - 独立单图：`single/ablation_sr_7scenarios.png`、`single/ablation_ood_bars.png`、`single/ablation_ood_trajectory.png`、`single/ablation_ood_dynamics.png`
+1. **训练收敛与隐式物理估计机理图**：
+   - 训练曲线（同 DR 课程 4 条公平曲线：`PPO (Standard)`、`AP-PPO (w/o Hist.)`、`AP-PPO (w/o Aux)`、`AP-PPO`）：
+     - 双联产出：`fig_train_convergence.png`、`fig_train_critic_mechanism.png`
+     - 独立单图：`single/train_return.png`、`single/train_val_sr.png`、`single/train_critic_vloss.png`、`single/train_critic_ev.png`
+   - 隐式物理估计实证（`AP-PPO` 零特权常规观测在线反演）：
+     - 双联产出：`fig_implicit_estimation.png`
+     - 独立单图：`single/implicit_current_scatter.png`、`single/implicit_thrust_tracking.png`
+2. **主对比实验图表（严格 4 个方法：`ILOS-PID`、`PPO (Calm)`、`PPO (Standard)`、`AP-PPO`）**：
+   - 双联产出：`fig_main_performance.png`（双剖面置信带退化趋势图）、`fig_main_safety.png`（终止事件构成 + 接触力 ECDF）、`fig_main_process.png`（90 kg OOD 成对轨迹与时历）；表格：表 1A / 表 2A
+   - 独立单图：`single/main_sr_ribbon.png`、`single/main_safe_ribbon.png`、`single/main_outcome_stack.png`、`single/main_force_ecdf.png`、`single/main_ood_trajectory.png`、`single/main_ood_dynamics.png`
+3. **消融实验图表（严格 4 个方法：`AP-PPO`、`AP-PPO (w/o Aux)`、`AP-PPO (w/o Hist.)`、`AP-PPO (w/o DR)`）**：
+   - 双联产出：`fig_ablation_performance.png`（双剖面置信带退化趋势图）、`fig_ablation_safety.png`（终止事件构成 + 接触力 ECDF）、`fig_ablation_process.png`（90 kg OOD 成对轨迹与时历）、`fig_mass_robustness.png`（船体总重分层鲁棒性）；表格：表 1B / 表 2B
+   - 独立单图：`single/ablation_sr_ribbon.png`、`single/ablation_safe_ribbon.png`、`single/ablation_outcome_stack.png`、`single/ablation_force_ecdf.png`、`single/ablation_ood_trajectory.png`、`single/ablation_ood_dynamics.png`、`single/mass_robustness_sea2.png`、`single/mass_robustness_all.png`
 
 ---
 
