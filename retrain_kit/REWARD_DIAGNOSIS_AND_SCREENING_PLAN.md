@@ -2,7 +2,7 @@
 
 审计根目录为 `D:\Marine_Visdock`，工作分支 `exp/retrain-multiseed-gcp`，`HEAD=b1e26f6`。以下路径均相对于仓库根目录。现行实现取自磁盘工作树。`scripts/train_ppo.py`、`src/marine_visdock/algos/ppo.py` 和 `tests/test_ppo_smoke.py` 的探索下界改动在审计开始前已存在。训练与评测数字来自归档、逐局重算及只读回放。候选参数、排程与晋级阈值均为本次拟定值。
 
-> **演进说明**：本文为第 1–3 批筛选前立项诊断方案（涵盖 `R1..R5` 与 `T1`）；实际分批筛选实测结果、800 轮双百回合终验，以及后续五种子预检补充引入的静水滞留惩罚 **`R6`** 见 [REWARD_SCREENING_RESULTS_AND_LAUNCH.md](file:///d:/Marine_Visdock/retrain_kit/REWARD_SCREENING_RESULTS_AND_LAUNCH.md)。
+> **演进说明**：本文为第 1–3 批筛选前立项诊断方案（涵盖 `R1..R5` 与 `T1`）；实际分批筛选实测结果、800 轮双百回合终验、五种子起步预检引入的静水滞留惩罚 **`R6`**，以及第二阶段五种子 200 轮 700 局筛选与最终锁定基线 **`R4 + R6`** 见 [REWARD_SCREENING_RESULTS_AND_LAUNCH.md](REWARD_SCREENING_RESULTS_AND_LAUNCH.md)（已探索的 `R7` 终局奖励归档于 [archive/r7_clean_berthing/README.md](archive/r7_clean_berthing/README.md)）。
 
 | 结论 | 关键证据 | 首批验证 |
 |---|---|---|

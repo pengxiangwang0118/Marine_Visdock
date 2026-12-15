@@ -2,11 +2,12 @@
 
 - **分支与时间**：`exp/retrain-multiseed-gcp`（2026-12-15）
 - **核心前提**：物理动力学（`assets/usv_berthing.xml`）、成功判据（`0.40 m / 12° / 0.25 m/s / 0.22 rad/s / 1.5 s`）、安全红线（混凝土 `25 N` / 护舷安全 `180 N` / 护舷撞毁 `400 N` / 翻倾 `35°`）与部署期零特权常规观测（136D）**全部零改动**；默认配置文件 `configs/berthing_env.yaml` 保持原样，全部新能力均为**默认关闭的可开关参数**。
-- **最终锁定基线配方（已通过五种子起步全通校验，作为 `exp/retrain-multiseed-gcp` 提交基线）**：
+- **最终锁定基线配方（已通过 80 轮五种子起步预检与 200 轮五种子 700 局独立筛选，作为 `exp/retrain-multiseed-gcp` 正式训练提交基线）**：
   - **`--reward-profile R4`**（整局护舷超 180 N 峰值信用：保留原单步 `[-1.0, 0]` 封顶罚，新增有界单调峰值增量 `r4 = -1.0 * (m_t - m_{t-1})`，`q(F) = 0.25 + 0.75 * clip((F-180)/220, 0, 1)`，整局总额外罚严格封顶在 `[-1.0, 0]`，180 N 以内零惩罚；负责拉高有浪阶段安全上限）；
   - **`--reward-profile R6`**（仅静水外缘滞留惩罚：仅在 `calm_easy` 阶段、距泊位 `> 1.6 m` 且沿导引椭圆靠近速度 `< 0.22 m/s` 时触发平滑罚 `-0.045 * w_dist * w_stall`，使港外摆烂贴现值低于撞击惩罚，根治起步卡死；进入 `wave_mild / wave_moderate / wave_mixed` 后严格为 `0`，有浪阶段奖励与 `R4` 单独版逐位一致）；
-  - **`--pre-final-min-std 0.20`**（进入最终混合浪前的柔和探索下界兜底：全部实训种子进入混合浪前的最小探索宽度均在 `0.311–0.436`，该底线全程静默未触发，仅作防极端新种子跌破 `0.17` 触发 KL 刹车的应急保险）；
+  - **`--pre-final-min-std 0.20`**（进入最终混合浪前的柔和探索下界兜底：锁定版 `R4 + R6`（`0.366–0.436`）及 `+R7`（`0.345–0.381`）等全部顺利进入混合浪的种子均未触及该底线，仅作防极端卡死种子跌破 `0.17` 触发 KL 刹车的应急保险；注：已淘汰且停滞在 `wave_moderate` 的 `R6mild seed=44` 曾触及 `0.200`）；
   - **`--skip-val-ineligible`**（跳过无选模资格的早期 warmup 验证，保留全部有资格验证点与末轮验证；单测已证实与关闭该开关的权重逐位一致）。
+- **日志输出口径**：`retrain_kit/run_multiseed_parallel.py` 已移除外层 `MILESTONE_UPDS` 轮次筛选与关键词白名单，训练期全部非空 stdout/stderr 行（含每 5 轮更新 `log_interval_updates=5`、首/末轮、晋级提示、`[Val  Upd ...]` 与异常堆栈，并附加 `[{run_id}] ` 前缀）均原样透传；`--max-parallel > 1` 时多任务行会在主终端交错，各自完整日志仍保存于对应 `train.log`。
 
 ---
 
@@ -99,24 +100,80 @@
 | 46 | 仅 `R4` | u69 / 未进 / 未进 | 82.5% / 95.0% | `wave_mild` (40.0%) | 14.3% (26.8% / 126 N) | 0.278 | 1 |
 | **46** | **`R4 + R6`** | **u23 / u28 / u50** | **7.5% / 32.5%** | **`wave_mixed` (72.5%)** | **85.7% (7.1% / 104 N)** | **0.399** | **0** |
 
-> **边界说明**：`R4 + R6` 在 5/5 正式种子上已完成 80 轮全通验证且全仓单测 `pytest -q` **78/78 通过**；其中有浪阶段（`wave_mild / wave_moderate / wave_mixed`）的奖励函数与第 2 节完成 800 轮 + 1400 局盲测验证的 `R4` 逐位一致，但 `R4 + R6` 组合本身尚未单独执行 800 轮满训盲测（将在正式五种子全量训练或后续探索轮次中统一产出）。
+> **边界说明**：`R4 + R6` 在 5/5 正式种子上已完成 80 轮起步预检与第 4 节的 200 轮（700 局）完整五种子盲测筛选，且有浪阶段（`wave_mild / wave_moderate / wave_mixed`）奖励函数与第 2 节 `R4` 逐位一致；但 `R4 + R6` 组合的 **800 轮完整五种子满训**与正式 A/B 卷总评尚未执行（将在第 5 节正式训练中统一产出）。
 
 ---
 
-## 4. 正式五种子训练一键开跑命令（统一 `R4 + R6` 口径）
+## 4. 第二阶段上限探索与完整五种子 200 轮筛选（`N=100×7=700`）
 
-所有对比方法共用同一新奖励与训练参数（`--reward-profile R4 --reward-profile R6 --pre-final-min-std 0.20 --skip-val-ineligible`），保持对比绝对公平，且输出独立存放于 `runs/retrain_r4_r6_5seed/`（不触碰历史 `runs/models/seed42` 与 `seed43`，亦**严禁混入此前仅含 `R4` 的 `seed43/44` 权重**），支持断点自动跳过已完成任务。
+在 `R4 + R6` 通过 80 轮起步预检后，统一在 `AP-PPO (w/o Aux)` 基座（`num_envs=12`、`200` 轮 / `1,228,800` 步）上执行第二阶段分批对照，评测统一采用独立筛选模拟卷（`7 工况 × N=100 = 700` 局，`seed_shift=+100000`，种子 `141000..147099`），**全程未触碰**官方 A 卷（`seed_shift=0`）与未知保留 B 卷（`seed_shift=+200000`）。本节“课程晋级”延续第 1–3 节口径，均按**上一阶段末触发晋级的轮次**记（`run_multiseed_parallel.py` 日志 `trans` 数值大 1）。
+
+### 4.1 批次 1：`seed=43` 单种子上限探索（700 局盲测）
+
+| 候选方案 | 关键参数 | 课程晋级（触发轮次） | ID-5 | OOD-2 | 全 7 成功率 | 全 7 安全率 | 硬撞/护舷撞/翻倾/越界/超时 | 成功超 180 N | P95 最大力 | 结论 |
+|---|---|---|---:|---:|---:|---:|---|---:|---:|---|
+| `D00_orig` | 无塑形 | u20 / u42 / u90 | 94.80% | 46.50% | 81.00% | 60.86% | 27 / 61 / 0 / 4 / 41 | 141 | 608.3 N | 原始参考 |
+| `R4_only` | `r4.k=1.0, base_jump=0.25` | u33 / u42 / u50 | 93.80% | 58.00% | 83.57% | 66.71% | 15 / 70 / 0 / 3 / 27 | 118 | 525.6 N | 仅参考（`s45/46` 起步卡死） |
+| `R4 + R6`（对照） | `R4` + 原版 `R6` | u18 / u35 / u55 | 88.20% | 54.50% | 78.57% | 64.29% | 44 / 85 / 0 / 1 / 20 | 100 | 1253.7 N | 对照基线 |
+| `C1`（加强 `R4`） | `r4.k=2.5, base_jump=0.50` | u22 / u40 / u48 | 90.60% | 57.50% | 81.14% | 64.57% | 30 / 75 / 0 / 6 / 21 | 116 | 655.7 N | 淘汰（安全率仅 `+0.29 pp`，硬撞仍高） |
+| `C2`（`R4` 预警带） | `k=1.5, bj=0.35, warn=135 N/0.18` | u26 / u42 / u94 | 72.00% | 24.00% | 58.29% | 46.71% | 72 / 116 / 0 / 6 / 98 | 81 | 2641.5 N | 淘汰并删除代码（`All7 −20.29 pp`） |
+| `C3`（加 `R7`） | `R4 + R6` + `r7.bonus=4.0` | u20 / u41 / u53 | 90.40% | 57.50% | 81.00% | 66.00% | 18 / 96 / 0 / 1 / 18 | 105 | 610.3 N | 晋级五种子验证（硬撞 `44 → 18`） |
+
+### 4.2 批次 2–3：温和版外圈罚 `R6mild` 跨种子检验
+
+为排查原版 `R6`（`k=0.045, d_start=1.6, v_min=0.22, v_span=0.14`）是否略偏激进，测试了温和版 `R6mild`（`k=0.035, d_start=2.4, d_span=0.6, v_min=0.14, v_span=0.10`）：在 `42, 43, 45, 46` 四颗顺利晋级种子上（2,800 局），`R6mild` 均优于原版 `R6`（`All7` `83.50%` vs `81.21%`，`Safe7` `67.57%` vs `63.43%`，硬撞均值 `16.5` vs `30.0`）；但 **`seed=44` 未能打破中期滞留**（触发 `u54 / u70 / 未进`，终停 `wave_moderate`，末轮 `Val56=62.5%`，`All7=55.57%`，`Safe7=41.71%`，`D/F/C/O/T=95/95/0/3/118`，`P95=4317.5 N`），导致 5 种子极差扩大至 `28.86 pp`。因单种子严重退化，**淘汰 `R6mild`**。
+
+### 4.3 批次 4–5：完整五种子三套方案对比（均值 ± 样本标准差 `ddof=1` / 最差 / 极差）
+
+> 注：本节（含 §4.1 结论列与下方正文）所述差值均由**未舍入原值**计算（故与四舍五入后表面相减可能差 `0.01 pp` 或 `0.1 N`）；每行加粗项表示对应统计口径下的最优值（均值 / 最差 / 极差按子项分别标出）。
+
+| 指标（每种子 700 局，共 3,500 局） | `R4 + R6mild` | **`R4 + R6`（原版，锁定）** | `R4 + R6 + R7`（`bonus=4.0`，归档） |
+|---|---|---|---|
+| 常规 5 项成功率 `ID5` | `88.60 ± 10.26%` / `70.40%` / `24.80 pp` | **`91.44 ± 2.36%`** / `88.20%` / `6.20 pp` | `91.32 ± 2.12%` / **`88.60%` / `5.80 pp`** |
+| 常规 5 项安全率 `ID5_safe` | `74.32 ± 11.90%` / `53.20%` / `28.00 pp` | `76.56 ± 2.93%` / `71.60%` / `7.00 pp` | **`77.28 ± 0.48%` / `76.80%` / `1.00 pp`** |
+| 超范围 2 项成功率 `OOD2` | `51.20 ± 18.57%` / `18.50%` / `44.50 pp` | **`57.40 ± 5.91%` / `49.00%`** / `15.00 pp` | `49.70 ± 6.83%` / `42.50%` / `15.00 pp` |
+| 超范围 2 项安全率 `OOD2_safe` | **`32.60 ± 11.13%`** / `13.00%` / `26.50 pp` | `32.20 ± 1.99%` / **`29.50%` / `5.00 pp`** | `31.20 ± 3.75%` / `27.00%` / `9.50 pp` |
+| **全 7 成功率 `All7`** | `77.91 ± 12.55%` / `55.57%` / `28.86 pp` | **`81.71 ± 3.20%` / `78.43%`** / `7.29 pp` | `79.43 ± 2.89%` / `75.43%` / **`7.00 pp`** |
+| **全 7 安全率 `Safe7`** | `62.40 ± 11.65%` / `41.71%` / `27.43 pp` | `63.89 ± 2.26%` / `60.00%` / `5.71 pp` | **`64.11 ± 1.19%` / `63.00%` / `3.00 pp`** |
+| 硬撞码头 `D`（局/种子） | `32.2 ± 35.2` / `95` | `28.2 ± 12.8` / `44`（总 `141`） | **`21.8 ± 3.6` / `26`（总 `109`）** |
+| 护舷撞坏 `F`（局/种子） | `77.4 ± 13.8` / `95` | **`71.4 ± 10.5` / `85`（总 `357`）** | `81.4 ± 15.5` / `96`（总 `407`） |
+| 总撞船含越界（`D+F+C+O`） | `112.6 ± 46.2` / `193` | **`104.6 ± 19.9`** / `130`（总 `523`） | `106.0 ± 12.6` / **`118`**（总 `530`） |
+| 越界 `O`（局/种子） | `3.0 ± 1.9` | `5.0 ± 2.9`（总 `25`） | **`2.8 ± 1.6`（总 `14`）** |
+| 超时 `T`（局/种子） | `42.0 ± 43.0` / `118` | **`23.4 ± 5.3` / `31`（总 `117`）** | `38.0 ± 14.6` / `54`（总 `190`） |
+| 成功但超 `180 N`（局/种子） | `108.6 ± 12.4` | `124.8 ± 15.8`（总 `624`） | **`107.2 ± 16.3`（总 `536`）** |
+| P95 护舷力 / 最大力（`N`） | `497.7 / 1317.4`（最差 `4317.5`） | **`470.2`** / `730.1`（最差 `1253.7`） | `487.6` / **`586.4`（最差 `628.9`）** |
+| 成功局平均耗时（`s`） | `11.47 ± 1.25` | **`10.64 ± 0.39`** | `10.93 ± 0.39` |
+
+逐种子明细（锁定版 `R4 + R6` → 归档版 `R4 + R6 + R7`）：
+
+| 种子 | 触发晋级轮次 | 末轮 `Val56` | `ID5` | `OOD2` | `All7` | `Safe7` | `D / F / O / T` | 成功超 `180 N` | P95 最大力 |
+|---|---|---|---|---:|---:|---:|---|---:|---:|
+| 42 | `19/36/54 → 20/35/48` | `91.1% → 94.6%` | `91.8% → 94.4%` | `58.0% → 52.5%` | `82.14% → 82.43%` | `64.29% → 63.86%` | `16/78/6/25 → 24/57/5/37` | `125 → 130` | `543.9 → 522.0 N` |
+| 43 | `18/35/55 → 20/41/53` | `89.3% → 87.5%` | `88.2% → 90.4%` | `54.5% → 57.5%` | `78.57% → 81.00%` | `64.29% → 66.00%` | `44/85/1/20 → 18/96/1/18` | `100 → 105` | `1253.7 → 610.3 N` |
+| 44 | `22/35/42 → 21/34/69` | `91.1% → 85.7%` | `92.6% → 91.4%` | `61.5% → 42.5%` | `83.71% → 77.43%` | `65.71% → 63.29%` | `21/64/5/24 → 26/78/4/50` | `126 → 99` | `502.2 → 628.9 N` |
+| 45 | `33/38/53 → 33/44/69` | `94.6% → 83.9%` | `94.4% → 88.6%` | `64.0% → 42.5%` | `85.71% → 75.43%` | `65.14% → 63.00%` | `20/59/4/17 → 23/93/2/54` | `144 → 87` | `513.7 → 623.6 N` |
+| 46 | `23/28/50 → 18/37/57` | `87.5% → 91.1%` | `90.2% → 91.8%` | `49.0% → 53.5%` | `78.43% → 80.86%` | `60.00% → 64.43%` | `40/71/9/31 → 18/83/2/31` | `129 → 115` | `837.1 → 547.0 N` |
+
+- **一致性与公平性校验**：三套方案共 15 个模型严格对齐同一批 700 局种子（`141000..147099`），全部 `zero_privileged_verified=True`（136D 观测、`oracle_priv_dim=0`、`last_actor.pt`），翻倾 `C=0`、其他异常 `0`、成功且硬撞 `≥ 25 N` 为 `0`。`R4 + R6` 与 `R4 + R6 + R7` 各 5 颗种子均满足 `best_actor.pt` 与 `last_actor.pt` **权重张量逐元素一致**（6/6 张量，仅 `meta` 元数据字段不同）、`nan=False`、`kl_stopped=0`、`epochs_run < 10` 为 `0`；批次 4/5 检查点元数据中记录了当时工作树的关闭态过渡键（`r4.warn_force=180.0, r4.warn_share=0.0, r7.enabled=False/True`），但 `R4 + R6` 进混合浪前与 `129a1d6` 80 轮预检逐轮差异均为 `0`（`0/54, 0/55, 0/42, 0/53, 0/50`），无行为污染；复用种子复评（`R4+R6` `s43/s45` 与 `+R7` `s43`）差异均为 `0/700`。
+- **定版与归档结论**：`+R7` 虽将常规 5 项硬撞由 `75` 降至 `39`（`−48.0%`）、收窄常规安全率极差至 `1.00 pp`，但带来 `All7 −2.29 pp`（固定 5 种子、按评测局聚类的双侧正态近似 `ep_cluster p=5.60e-4`）、`OOD2 −7.70 pp`（`ep_cluster p=3.12e-6`）、超时 `+62.4%`（`117 → 190`）与护舷撞 `+50` 的明显回落，而 `Safe7` 均值基本持平（`+0.23 pp`，`ep_cluster p=0.74`）。注：上述 `ep_cluster p` 把 5 颗训练种子视为固定集合；若改为以 5 颗训练种子为随机单元做配对 t 检验（`df=4`），因 3/5 种子 `All7` 上升、2/5 大幅下降，得 `All7 p=0.422`、`OOD2 p=0.228`（不构成跨训练种子显著性，仅作筛选决策参考）。综合确定**锁定原版 `R4 + R6`** 为正式五种子训练基线；废弃的 `r4.warn_force / r4.warn_share` 已从主代码移除；**`R7` 完整代码补丁、经验分析与 5 种子指标账本独立归档于 [archive/r7_clean_berthing/README.md](archive/r7_clean_berthing/README.md)** 供后续调优。
+- **全仓单测**：清理后执行 `pytest -q` **78 项用例全部通过**（`0` 跳过，含 `tests/test_reward_shaping.py` 9 项），归档补丁 `git apply --check` 通过。
+
+---
+
+## 5. 正式五种子训练一键开跑命令（统一 `R4 + R6` 口径）
+
+所有对比方法共用同一新奖励与训练参数（`--reward-profile R4 --reward-profile R6 --pre-final-min-std 0.20 --skip-val-ineligible`；两套预设默认均为 `4,915,200` 步 / 800 轮，均已通过 `--dry-run` 参数校验），保持对比绝对公平，且输出独立存放于 `runs/retrain_r4_r6_5seed/`（不触碰历史 `runs/models/seed42` 与 `seed43`，亦**严禁混入此前仅含 `R4` 的 `seed43/44` 权重**），支持断点自动跳过已完成任务。执行前请先激活 `visdock` Python 环境（如 `conda activate visdock`）；方式 A/B 共用训练 `--out-root` 时可自动复用已完训的 `ppo_standard` 与 `ap_ppo_wo_aux`（顶层 `status.json` 会随最近一次运行刷新），但**评测 `--out-dir` 必须分开**，避免复用缺方法的缓存报告报错。
 
 ### 方式 A（推荐主线）：先跑 5 种子核心 3 方法（`ap_ppo_wo_aux`、`ppo_standard`、`ap_ppo_aux_decay0`，15 个任务，本机约 16.5 小时，可随时中断续跑）
 
 ```powershell
-E:\wpxpackage\anaconda\envs\visdock\python.exe retrain_kit/run_multiseed_parallel.py --preset cloud_ab_aux --seeds 42,43,44,45,46 --num-envs 12 --device cuda --max-parallel 1 --out-root runs/retrain_r4_r6_5seed --extra-args="--reward-profile R4 --reward-profile R6 --pre-final-min-std 0.20 --skip-val-ineligible"
+python retrain_kit/run_multiseed_parallel.py --preset cloud_ab_aux --seeds 42,43,44,45,46 --num-envs 12 --device cuda --max-parallel 1 --out-root runs/retrain_r4_r6_5seed --extra-args="--reward-profile R4 --reward-profile R6 --pre-final-min-std 0.20 --skip-val-ineligible"
 ```
 
 ### 方式 B（全套论文消融）：5 种子 4 方法（`ppo_standard`、`ap_ppo_wo_aux`、`ap_ppo_wo_aux_wo_hist`、`ap_ppo_wo_aux_wo_dr`，20 个任务，本机约 22 小时）
 
 ```powershell
-E:\wpxpackage\anaconda\envs\visdock\python.exe retrain_kit/run_multiseed_parallel.py --preset pure_residual4 --seeds 42,43,44,45,46 --num-envs 12 --device cuda --max-parallel 1 --out-root runs/retrain_r4_r6_5seed --extra-args="--reward-profile R4 --reward-profile R6 --pre-final-min-std 0.20 --skip-val-ineligible"
+python retrain_kit/run_multiseed_parallel.py --preset pure_residual4 --seeds 42,43,44,45,46 --num-envs 12 --device cuda --max-parallel 1 --out-root runs/retrain_r4_r6_5seed --extra-args="--reward-profile R4 --reward-profile R6 --pre-final-min-std 0.20 --skip-val-ineligible"
 ```
 
 ### 训练完成后一键跑官方 `N=100` 五种子零特权总评与配对 McNemar 检验
@@ -124,20 +181,21 @@ E:\wpxpackage\anaconda\envs\visdock\python.exe retrain_kit/run_multiseed_paralle
 对应方式 A（3 方法）：
 
 ```powershell
-E:\wpxpackage\anaconda\envs\visdock\python.exe retrain_kit/eval_multiseed_suite.py --models-root runs/retrain_r4_r6_5seed --seeds 42,43,44,45,46 --methods ppo_standard,ap_ppo_wo_aux,ap_ppo_aux_decay0 --primary ap_ppo_wo_aux --n-episodes 100 --workers 8 --out-dir runs/benchmarks/retrain_r4_r6_5seed_n100
+python retrain_kit/eval_multiseed_suite.py --models-root runs/retrain_r4_r6_5seed --seeds 42,43,44,45,46 --methods ppo_standard,ap_ppo_wo_aux,ap_ppo_aux_decay0 --primary ap_ppo_wo_aux --n-episodes 100 --workers 8 --out-dir runs/benchmarks/retrain_r4_r6_5seed_ab_aux_n100
 ```
 
 对应方式 B（4 方法全消融）：
 
 ```powershell
-E:\wpxpackage\anaconda\envs\visdock\python.exe retrain_kit/eval_multiseed_suite.py --models-root runs/retrain_r4_r6_5seed --seeds 42,43,44,45,46 --methods ppo_standard,ap_ppo_wo_aux,ap_ppo_wo_aux_wo_hist,ap_ppo_wo_aux_wo_dr --primary ap_ppo_wo_aux --n-episodes 100 --workers 8 --out-dir runs/benchmarks/retrain_r4_r6_5seed_n100
+python retrain_kit/eval_multiseed_suite.py --models-root runs/retrain_r4_r6_5seed --seeds 42,43,44,45,46 --methods ppo_standard,ap_ppo_wo_aux,ap_ppo_wo_aux_wo_hist,ap_ppo_wo_aux_wo_dr --primary ap_ppo_wo_aux --n-episodes 100 --workers 8 --out-dir runs/benchmarks/retrain_r4_r6_5seed_pure_residual4_n100
 ```
 
 ---
 
-## 5. 关键实测产物索引
+## 6. 关键实测产物索引
 
-- 历史全量审计方案：[REWARD_DIAGNOSIS_AND_SCREENING_PLAN.md](file:///d:/Marine_Visdock/retrain_kit/REWARD_DIAGNOSIS_AND_SCREENING_PLAN.md)
+- 历史全量审计方案：[REWARD_DIAGNOSIS_AND_SCREENING_PLAN.md](REWARD_DIAGNOSIS_AND_SCREENING_PLAN.md)
+- `R7` 独立归档（补丁 + 经验总结 + 紧凑指标账本）：[archive/r7_clean_berthing/README.md](archive/r7_clean_berthing/README.md)
 - 第 1–3 批短程盲测结果：
   - `runs/reward_screen/wave1_eval_n30.json`
   - `runs/reward_screen/wave2_s44_eval_n30.json` / `wave2_s43_eval_n30.json`
@@ -152,3 +210,9 @@ E:\wpxpackage\anaconda\envs\visdock\python.exe retrain_kit/eval_multiseed_suite.
   - `runs/reward_screen/preflight_r4_t20_80u/status.json`（`R4` 单项 `42, 45, 46`）
   - `runs/reward_screen/preflight_r4_r6_t20_80u/status.json`（`R4 + R6` `45, 46, 43`）
   - `runs/reward_screen/preflight_r4_r6_t20_80u_s42_44/status.json`（`R4 + R6` `42, 44`）
+- 第二阶段 200 轮 700 局独立筛选（`seed_shift=+100000`，受 `.gitignore` 忽略，存留于本机）：
+  - `runs/reward_screen/phase2_s43_eval_n100.json`（批次 1：`seed=43` `D00/R4/R4+R6/C1/C2/C3`）
+  - `runs/reward_screen/phase2_b2_r6_xseed_eval_n100.json`（批次 2：`s43/s45` `R6cur` vs `R6mild`）
+  - `runs/reward_screen/phase2_b3_r6mild_5seed_eval_n100.json`（批次 3：5 种子 `R4 + R6mild`）
+  - `runs/reward_screen/phase2_b4_r6cur_5seed_eval_n100.json`（批次 4：5 种子原版 `R4 + R6`）
+  - `runs/reward_screen/phase2_b5_r6cur_r7_5seed_eval_n100.json`（批次 5：5 种子 `R4 + R6 + R7`）

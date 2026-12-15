@@ -152,7 +152,6 @@ RE_UPD = re.compile(
     r"vloss=\s*([0-9eE.+\-]+).*?ev=\s*([0-9eE.+\-]+).*?ep=\s*(\d+)\)"
 )
 RE_NAN = re.compile(r"(?:=|\s)(?:nan|[-+]?inf)(?:\b|\s|$|,|\))", re.IGNORECASE)
-MILESTONE_UPDS = {1, 25, 50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800}
 
 _PRINT_LOCK = threading.Lock()
 _STATUS_LOCK = threading.Lock()
@@ -424,23 +423,16 @@ def _run_job(
                 proc.terminate()
                 break
 
+            if line_s:
+                _safe_print(f"[{run_id}] {line_s}")
+
             m = RE_UPD.search(line_s)
             if m:
                 upd = int(m.group(1))
                 stage = m.group(4)
-                if upd in MILESTONE_UPDS:
-                    _safe_print(f"[{run_id}] {line_s}")
                 if (not warned_slow) and upd >= 250 and stage != "wave_mixed":
                     _safe_print(f"[WARN] {run_id}: still at stage '{stage}' at Upd {upd}")
                     warned_slow = True
-            elif (
-                "Curriculum promoted" in line_s
-                or "Curriculum Promoted" in line_s
-                or "[Val@" in line_s
-                or "[DONE]" in line_s
-                or "Traceback" in line_s
-            ):
-                _safe_print(f"[{run_id}] {line_s}")
 
     try:
         rc = proc.wait(timeout=30)

@@ -1,0 +1,141 @@
+diff --git a/scripts/train_ppo.py b/scripts/train_ppo.py
+index c5c1f0b..903bab5 100644
+--- a/scripts/train_ppo.py
++++ b/scripts/train_ppo.py
+@@ -159,7 +159,7 @@ def parse_args() -> argparse.Namespace:
+         action="append",
+         choices=VALID_REWARD_PROFILES,
+         default=None,
+-        help="可选（可重复）：启用默认关闭的奖励塑形开关 R1/R2/R3/R4/R6（仅作用于训练环境，不影响物理/判据/基线验证）",
++        help="可选（可重复）：启用默认关闭的奖励塑形开关 R1/R2/R3/R4/R6/R7（仅作用于训练环境，不影响物理/判据/基线验证）",
+     )
+     p.add_argument(
+         "--reward-param",
+diff --git a/src/marine_visdock/envs/berthing_env.py b/src/marine_visdock/envs/berthing_env.py
+index f0c2f6d..a227eea 100644
+--- a/src/marine_visdock/envs/berthing_env.py
++++ b/src/marine_visdock/envs/berthing_env.py
+@@ -44,7 +44,7 @@ PRIVILEGED_OBS_DIM = 12
+ PRIVILEGED_OBS_V2_DIM = 35
+ VALID_PRIVILEGED_OBS_MODES: tuple[str, ...] = ("v1", "v2")
+ VALID_AUX_TARGET_MODES: tuple[str, ...] = ("default", "pure6", "pure9")
+-VALID_REWARD_PROFILES: tuple[str, ...] = ("R1", "R2", "R3", "R4", "R6")
++VALID_REWARD_PROFILES: tuple[str, ...] = ("R1", "R2", "R3", "R4", "R6", "R7")
+ MULTISCALE_HISTORY_LAGS: tuple[int, ...] = (0, 1, 2, 5, 10, 20, 40, 70)
+ 
+ _REWARD_SHAPING_DEFAULTS: dict[str, Any] = {
+@@ -86,6 +86,9 @@ _REWARD_SHAPING_DEFAULTS: dict[str, Any] = {
+     "r6.v_min": 0.22,
+     "r6.v_span": 0.14,
+     "r6.include_mild": False,
++    # R7: Clean-berthing terminal bonus (only on success with max_fender <= 180 N and max_dock < 25 N)
++    "r7.enabled": False,
++    "r7.bonus": 4.0,
+ }
+ 
+ 
+@@ -199,6 +202,9 @@ def parse_reward_overrides(
+     if not (0.0 <= cfg["r6.v_min"] <= 1.0) or cfg["r6.v_span"] <= 0.0:
+         raise ValueError("Invalid R6 speed gate (require v_min in [0,1], v_span>0).")
+ 
++    if not (0.0 <= cfg["r7.bonus"] <= 10.0):
++        raise ValueError(f"r7.bonus must be within [0, 10], got {cfg['r7.bonus']}")
++
+     if not any(cfg[f"{p.lower()}.enabled"] for p in VALID_REWARD_PROFILES):
+         return None
+     return cfg
+@@ -379,6 +385,7 @@ class USVBerthingEnv(gym.Env):
+         self._r3_on = bool(self._reward_shaping and self._reward_shaping["r3.enabled"])
+         self._r4_on = bool(self._reward_shaping and self._reward_shaping["r4.enabled"])
+         self._r6_on = bool(self._reward_shaping and self._reward_shaping["r6.enabled"])
++        self._r7_on = bool(self._reward_shaping and self._reward_shaping["r7.enabled"])
+ 
+         # 构建 MuJoCo 模型、数据与 6-DOF Fossen 物理引擎
+         self.model = mujoco.MjModel.from_xml_path(str(self.xml_path))
+@@ -1201,6 +1208,13 @@ class USVBerthingEnv(gym.Env):
+             terminated = True
+             event = "success"
+             reward += rw["success_bonus"]
++            if (
++                self._r7_on
++                and self._reward_shaping is not None
++                and self._max_fender_force_ep <= self.fender_safe_force_n
++                and self._max_dock_force_ep < self.dock_crash_force_n
++            ):
++                reward += float(self._reward_shaping["r7.bonus"])
+         elif self._step_count >= self.max_episode_steps:
+             truncated = True
+             event = "timeout"
+diff --git a/tests/test_reward_shaping.py b/tests/test_reward_shaping.py
+index fbe4991..3800eb8 100644
+--- a/tests/test_reward_shaping.py
++++ b/tests/test_reward_shaping.py
+@@ -1,4 +1,4 @@
+-"""Opt-in reward shaping (R1-R4, R6, and R5 finite-horizon timeout) and skip-val-ineligible unit & parity tests."""
++"""Opt-in reward shaping (R1-R4, R6, R7, and R5 finite-horizon timeout) and skip-val-ineligible unit & parity tests."""
+ 
+ from __future__ import annotations
+ 
+@@ -224,6 +224,62 @@ def test_r4_episode_peak_fender_credit_bounded_and_reset() -> None:
+     e_r4.close()
+ 
+ 
++def test_r7_clean_berthing_terminal_bonus() -> None:
++    with pytest.raises(ValueError):
++        parse_reward_overrides(profiles=["R7"], params=["r7.bonus=-1.0"])
++    with pytest.raises(ValueError):
++        parse_reward_overrides(profiles=["R7"], params=["r7.bonus=12.0"])
++
++    r7_cfg = parse_reward_overrides(profiles=["R7"], params=["r7.bonus=4.0"])
++    assert r7_cfg is not None
++    eb = USVBerthingEnv(curriculum_stage="calm_easy")
++    er = USVBerthingEnv(curriculum_stage="calm_easy", reward_overrides=r7_cfg)
++    berth_opts = {"init_pos": (0.0, 0.0), "init_yaw": 0.0, "init_vel_body": (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)}
++
++    # 1. Clean berthing: zero diff on intermediate hold steps, exact +4.0 on terminal success step
++    eb.reset(seed=10, options=berth_opts)
++    er.reset(seed=10, options=berth_opts)
++    diffs: list[float] = []
++    ev_r = ""
++    for _ in range(eb.hold_steps_required + 5):
++        _, rb, tb, _, _ = eb.step(np.zeros(2, dtype=np.float32))
++        _, rr, tr, _, ir = er.step(np.zeros(2, dtype=np.float32))
++        diffs.append(rr - rb)
++        ev_r = str(ir["event"])
++        assert tb == tr
++        if tr:
++            break
++    assert ev_r == "success"
++    assert all(abs(d) <= 1e-12 for d in diffs[:-1])
++    assert diffs[-1] == pytest.approx(4.0, abs=1e-9)
++
++    # 2. Dirty berthing (earlier >180 N fender contact): zero R7 bonus on success
++    eb.reset(seed=10, options=berth_opts)
++    er.reset(seed=10, options=berth_opts)
++    er._max_fender_force_ep = 185.0
++    for _ in range(eb.hold_steps_required + 5):
++        _, rb, tb, _, _ = eb.step(np.zeros(2, dtype=np.float32))
++        _, rr, tr, _, ir = er.step(np.zeros(2, dtype=np.float32))
++        assert rr == pytest.approx(rb, abs=1e-12)
++        if tr:
++            assert ir["event"] == "success"
++            break
++
++    # 3. Dirty berthing (dock force >= 25 N): zero R7 bonus on success
++    eb.reset(seed=10, options=berth_opts)
++    er.reset(seed=10, options=berth_opts)
++    er._max_dock_force_ep = 25.0
++    for _ in range(eb.hold_steps_required + 5):
++        _, rb, tb, _, _ = eb.step(np.zeros(2, dtype=np.float32))
++        _, rr, tr, _, ir = er.step(np.zeros(2, dtype=np.float32))
++        assert rr == pytest.approx(rb, abs=1e-12)
++        if tr:
++            assert ir["event"] == "success"
++            break
++    eb.close()
++    er.close()
++
++
+ def test_r6_outer_berth_stall_penalty_scope_and_gates() -> None:
+     r6_cfg = parse_reward_overrides(profiles=["R6"])
+     assert r6_cfg is not None

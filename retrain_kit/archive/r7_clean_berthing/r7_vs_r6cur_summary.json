@@ -1,0 +1,1438 @@
+{
+  "meta": {
+    "created_date": "2026-12-15",
+    "branch": "exp/retrain-multiseed-gcp",
+    "base_commit_before_archive": "129a1d6",
+    "training_budget_updates": 200,
+    "training_budget_timesteps": 1228800,
+    "method": "ap_ppo_wo_aux",
+    "num_envs": 12,
+    "eval_protocol": "N=100x7=700 independent screening set, seed_shift=+100000 (141000..147099), zero_privileged_verified=True",
+    "status": "archived_for_future_optimization (locked baseline is R4 + R6 without R7)"
+  },
+  "variants": {
+    "r4_r6_orig": {
+      "cli": "--reward-profile R4 --reward-profile R6 --pre-final-min-std 0.20 --skip-val-ineligible",
+      "params": {
+        "r4.k": 1.0,
+        "r4.base_jump": 0.25,
+        "r6.k": 0.045,
+        "r6.d_start": 1.6,
+        "r6.d_span": 0.6,
+        "r6.v_min": 0.22,
+        "r6.v_span": 0.14
+      },
+      "eval_json_local": "runs/reward_screen/phase2_b4_r6cur_5seed_eval_n100.json",
+      "per_seed": {
+        "42": {
+          "n_episodes": 700,
+          "id5_pct": 91.8,
+          "id5_safe_pct": 78.2,
+          "ood2_pct": 58.0,
+          "ood2_safe_pct": 29.5,
+          "all7_pct": 82.14,
+          "safe7_pct": 64.29,
+          "counts": {
+            "success": 575,
+            "safe_success": 450,
+            "success_gt180n": 125,
+            "dock_crash": 16,
+            "fender_crash": 78,
+            "capsize": 0,
+            "out_of_bounds": 6,
+            "timeout": 25
+          },
+          "p95_fender_n": 468.4,
+          "p95_max_force_n": 543.9,
+          "mean_success_duration_s": 11.0,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 100,
+              "safe": 100,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 47,
+              "safe": 17,
+              "D": 5,
+              "F": 38,
+              "O": 4,
+              "T": 6
+            },
+            "mild_dr": {
+              "succ": 100,
+              "safe": 92,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 94,
+              "safe": 76,
+              "D": 1,
+              "F": 5,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 69,
+              "safe": 42,
+              "D": 3,
+              "F": 9,
+              "O": 1,
+              "T": 18
+            },
+            "rough_dr": {
+              "succ": 78,
+              "safe": 50,
+              "D": 5,
+              "F": 15,
+              "O": 1,
+              "T": 1
+            },
+            "wet80_moderate": {
+              "succ": 87,
+              "safe": 73,
+              "D": 2,
+              "F": 11,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            19,
+            36,
+            54
+          ],
+          "wave_mixed_updates": 146,
+          "val56_history_pct": [
+            87.5,
+            91.1,
+            91.1
+          ]
+        },
+        "43": {
+          "n_episodes": 700,
+          "id5_pct": 88.2,
+          "id5_safe_pct": 76.2,
+          "ood2_pct": 54.5,
+          "ood2_safe_pct": 34.5,
+          "all7_pct": 78.57,
+          "safe7_pct": 64.29,
+          "counts": {
+            "success": 550,
+            "safe_success": 450,
+            "success_gt180n": 100,
+            "dock_crash": 44,
+            "fender_crash": 85,
+            "capsize": 0,
+            "out_of_bounds": 1,
+            "timeout": 20
+          },
+          "p95_fender_n": 526.9,
+          "p95_max_force_n": 1253.7,
+          "mean_success_duration_s": 10.02,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 94,
+              "safe": 91,
+              "D": 3,
+              "F": 3,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 44,
+              "safe": 15,
+              "D": 11,
+              "F": 38,
+              "O": 1,
+              "T": 6
+            },
+            "mild_dr": {
+              "succ": 94,
+              "safe": 90,
+              "D": 1,
+              "F": 5,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 89,
+              "safe": 72,
+              "D": 4,
+              "F": 7,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 65,
+              "safe": 54,
+              "D": 7,
+              "F": 15,
+              "O": 0,
+              "T": 13
+            },
+            "rough_dr": {
+              "succ": 79,
+              "safe": 52,
+              "D": 9,
+              "F": 11,
+              "O": 0,
+              "T": 1
+            },
+            "wet80_moderate": {
+              "succ": 85,
+              "safe": 76,
+              "D": 9,
+              "F": 6,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            18,
+            35,
+            55
+          ],
+          "wave_mixed_updates": 145,
+          "val56_history_pct": [
+            83.9,
+            85.7,
+            89.3
+          ]
+        },
+        "44": {
+          "n_episodes": 700,
+          "id5_pct": 92.6,
+          "id5_safe_pct": 78.6,
+          "ood2_pct": 61.5,
+          "ood2_safe_pct": 33.5,
+          "all7_pct": 83.71,
+          "safe7_pct": 65.71,
+          "counts": {
+            "success": 586,
+            "safe_success": 460,
+            "success_gt180n": 126,
+            "dock_crash": 21,
+            "fender_crash": 64,
+            "capsize": 0,
+            "out_of_bounds": 5,
+            "timeout": 24
+          },
+          "p95_fender_n": 456.5,
+          "p95_max_force_n": 502.2,
+          "mean_success_duration_s": 10.52,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 99,
+              "safe": 95,
+              "D": 1,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 49,
+              "safe": 20,
+              "D": 6,
+              "F": 35,
+              "O": 3,
+              "T": 7
+            },
+            "mild_dr": {
+              "succ": 99,
+              "safe": 92,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 1
+            },
+            "moderate_dr": {
+              "succ": 94,
+              "safe": 78,
+              "D": 2,
+              "F": 4,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 74,
+              "safe": 47,
+              "D": 5,
+              "F": 4,
+              "O": 1,
+              "T": 16
+            },
+            "rough_dr": {
+              "succ": 80,
+              "safe": 53,
+              "D": 4,
+              "F": 15,
+              "O": 1,
+              "T": 0
+            },
+            "wet80_moderate": {
+              "succ": 91,
+              "safe": 75,
+              "D": 3,
+              "F": 6,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            22,
+            35,
+            42
+          ],
+          "wave_mixed_updates": 158,
+          "val56_history_pct": [
+            89.3,
+            83.9,
+            91.1
+          ]
+        },
+        "45": {
+          "n_episodes": 700,
+          "id5_pct": 94.4,
+          "id5_safe_pct": 78.2,
+          "ood2_pct": 64.0,
+          "ood2_safe_pct": 32.5,
+          "all7_pct": 85.71,
+          "safe7_pct": 65.14,
+          "counts": {
+            "success": 600,
+            "safe_success": 456,
+            "success_gt180n": 144,
+            "dock_crash": 20,
+            "fender_crash": 59,
+            "capsize": 0,
+            "out_of_bounds": 4,
+            "timeout": 17
+          },
+          "p95_fender_n": 437.7,
+          "p95_max_force_n": 513.7,
+          "mean_success_duration_s": 10.81,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 100,
+              "safe": 99,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 51,
+              "safe": 19,
+              "D": 8,
+              "F": 34,
+              "O": 3,
+              "T": 4
+            },
+            "mild_dr": {
+              "succ": 99,
+              "safe": 95,
+              "D": 0,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 94,
+              "safe": 73,
+              "D": 2,
+              "F": 4,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 77,
+              "safe": 46,
+              "D": 3,
+              "F": 7,
+              "O": 0,
+              "T": 13
+            },
+            "rough_dr": {
+              "succ": 88,
+              "safe": 52,
+              "D": 5,
+              "F": 6,
+              "O": 1,
+              "T": 0
+            },
+            "wet80_moderate": {
+              "succ": 91,
+              "safe": 72,
+              "D": 2,
+              "F": 7,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            33,
+            38,
+            53
+          ],
+          "wave_mixed_updates": 147,
+          "val56_history_pct": [
+            87.5,
+            89.3,
+            94.6
+          ]
+        },
+        "46": {
+          "n_episodes": 700,
+          "id5_pct": 90.2,
+          "id5_safe_pct": 71.6,
+          "ood2_pct": 49.0,
+          "ood2_safe_pct": 31.0,
+          "all7_pct": 78.43,
+          "safe7_pct": 60.0,
+          "counts": {
+            "success": 549,
+            "safe_success": 420,
+            "success_gt180n": 129,
+            "dock_crash": 40,
+            "fender_crash": 71,
+            "capsize": 0,
+            "out_of_bounds": 9,
+            "timeout": 31
+          },
+          "p95_fender_n": 461.7,
+          "p95_max_force_n": 837.1,
+          "mean_success_duration_s": 10.87,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 96,
+              "safe": 92,
+              "D": 3,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 34,
+              "safe": 15,
+              "D": 11,
+              "F": 41,
+              "O": 5,
+              "T": 9
+            },
+            "mild_dr": {
+              "succ": 98,
+              "safe": 92,
+              "D": 1,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 93,
+              "safe": 65,
+              "D": 4,
+              "F": 3,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 64,
+              "safe": 47,
+              "D": 7,
+              "F": 8,
+              "O": 1,
+              "T": 20
+            },
+            "rough_dr": {
+              "succ": 80,
+              "safe": 40,
+              "D": 7,
+              "F": 9,
+              "O": 2,
+              "T": 2
+            },
+            "wet80_moderate": {
+              "succ": 84,
+              "safe": 69,
+              "D": 7,
+              "F": 8,
+              "O": 1,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            23,
+            28,
+            50
+          ],
+          "wave_mixed_updates": 150,
+          "val56_history_pct": [
+            83.9,
+            83.9,
+            87.5
+          ]
+        }
+      }
+    },
+    "r4_r6_orig_r7": {
+      "cli": "--reward-profile R4 --reward-profile R6 --reward-profile R7 --pre-final-min-std 0.20 --skip-val-ineligible",
+      "params": {
+        "r4.k": 1.0,
+        "r4.base_jump": 0.25,
+        "r6.k": 0.045,
+        "r6.d_start": 1.6,
+        "r6.d_span": 0.6,
+        "r6.v_min": 0.22,
+        "r6.v_span": 0.14,
+        "r7.bonus": 4.0
+      },
+      "eval_json_local": "runs/reward_screen/phase2_b5_r6cur_r7_5seed_eval_n100.json",
+      "per_seed": {
+        "42": {
+          "n_episodes": 700,
+          "id5_pct": 94.4,
+          "id5_safe_pct": 77.0,
+          "ood2_pct": 52.5,
+          "ood2_safe_pct": 31.0,
+          "all7_pct": 82.43,
+          "safe7_pct": 63.86,
+          "counts": {
+            "success": 577,
+            "safe_success": 447,
+            "success_gt180n": 130,
+            "dock_crash": 24,
+            "fender_crash": 57,
+            "capsize": 0,
+            "out_of_bounds": 5,
+            "timeout": 37
+          },
+          "p95_fender_n": 441.8,
+          "p95_max_force_n": 522.0,
+          "mean_success_duration_s": 11.39,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 99,
+              "safe": 99,
+              "D": 0,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 38,
+              "safe": 19,
+              "D": 8,
+              "F": 38,
+              "O": 4,
+              "T": 12
+            },
+            "mild_dr": {
+              "succ": 100,
+              "safe": 93,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 96,
+              "safe": 75,
+              "D": 1,
+              "F": 2,
+              "O": 0,
+              "T": 1
+            },
+            "ood_degraded_plant": {
+              "succ": 67,
+              "safe": 43,
+              "D": 7,
+              "F": 2,
+              "O": 0,
+              "T": 24
+            },
+            "rough_dr": {
+              "succ": 85,
+              "safe": 47,
+              "D": 5,
+              "F": 9,
+              "O": 1,
+              "T": 0
+            },
+            "wet80_moderate": {
+              "succ": 92,
+              "safe": 71,
+              "D": 3,
+              "F": 5,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            20,
+            35,
+            48
+          ],
+          "wave_mixed_updates": 152,
+          "val56_history_pct": [
+            87.5,
+            83.9,
+            94.6
+          ]
+        },
+        "43": {
+          "n_episodes": 700,
+          "id5_pct": 90.4,
+          "id5_safe_pct": 77.8,
+          "ood2_pct": 57.5,
+          "ood2_safe_pct": 36.5,
+          "all7_pct": 81.0,
+          "safe7_pct": 66.0,
+          "counts": {
+            "success": 567,
+            "safe_success": 462,
+            "success_gt180n": 105,
+            "dock_crash": 18,
+            "fender_crash": 96,
+            "capsize": 0,
+            "out_of_bounds": 1,
+            "timeout": 18
+          },
+          "p95_fender_n": 519.6,
+          "p95_max_force_n": 610.3,
+          "mean_success_duration_s": 10.57,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 99,
+              "safe": 96,
+              "D": 0,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 41,
+              "safe": 18,
+              "D": 9,
+              "F": 45,
+              "O": 1,
+              "T": 4
+            },
+            "mild_dr": {
+              "succ": 97,
+              "safe": 93,
+              "D": 0,
+              "F": 3,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 91,
+              "safe": 74,
+              "D": 1,
+              "F": 8,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 74,
+              "safe": 55,
+              "D": 3,
+              "F": 9,
+              "O": 0,
+              "T": 14
+            },
+            "rough_dr": {
+              "succ": 76,
+              "safe": 52,
+              "D": 4,
+              "F": 20,
+              "O": 0,
+              "T": 0
+            },
+            "wet80_moderate": {
+              "succ": 89,
+              "safe": 74,
+              "D": 1,
+              "F": 10,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            20,
+            41,
+            53
+          ],
+          "wave_mixed_updates": 147,
+          "val56_history_pct": [
+            78.6,
+            87.5,
+            87.5
+          ]
+        },
+        "44": {
+          "n_episodes": 700,
+          "id5_pct": 91.4,
+          "id5_safe_pct": 77.8,
+          "ood2_pct": 42.5,
+          "ood2_safe_pct": 27.0,
+          "all7_pct": 77.43,
+          "safe7_pct": 63.29,
+          "counts": {
+            "success": 542,
+            "safe_success": 443,
+            "success_gt180n": 99,
+            "dock_crash": 26,
+            "fender_crash": 78,
+            "capsize": 0,
+            "out_of_bounds": 4,
+            "timeout": 50
+          },
+          "p95_fender_n": 485.6,
+          "p95_max_force_n": 628.9,
+          "mean_success_duration_s": 11.14,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 99,
+              "safe": 97,
+              "D": 0,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 30,
+              "safe": 15,
+              "D": 9,
+              "F": 46,
+              "O": 3,
+              "T": 12
+            },
+            "mild_dr": {
+              "succ": 99,
+              "safe": 93,
+              "D": 0,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 92,
+              "safe": 76,
+              "D": 2,
+              "F": 6,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 55,
+              "safe": 39,
+              "D": 5,
+              "F": 6,
+              "O": 0,
+              "T": 34
+            },
+            "rough_dr": {
+              "succ": 80,
+              "safe": 54,
+              "D": 4,
+              "F": 12,
+              "O": 1,
+              "T": 3
+            },
+            "wet80_moderate": {
+              "succ": 87,
+              "safe": 69,
+              "D": 6,
+              "F": 6,
+              "O": 0,
+              "T": 1
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            21,
+            34,
+            69
+          ],
+          "wave_mixed_updates": 131,
+          "val56_history_pct": [
+            83.9,
+            83.9,
+            85.7
+          ]
+        },
+        "45": {
+          "n_episodes": 700,
+          "id5_pct": 88.6,
+          "id5_safe_pct": 76.8,
+          "ood2_pct": 42.5,
+          "ood2_safe_pct": 28.5,
+          "all7_pct": 75.43,
+          "safe7_pct": 63.0,
+          "counts": {
+            "success": 528,
+            "safe_success": 441,
+            "success_gt180n": 87,
+            "dock_crash": 23,
+            "fender_crash": 93,
+            "capsize": 0,
+            "out_of_bounds": 2,
+            "timeout": 54
+          },
+          "p95_fender_n": 497.2,
+          "p95_max_force_n": 623.6,
+          "mean_success_duration_s": 11.07,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 98,
+              "safe": 95,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 2
+            },
+            "extreme_ood": {
+              "succ": 28,
+              "safe": 13,
+              "D": 7,
+              "F": 49,
+              "O": 2,
+              "T": 14
+            },
+            "mild_dr": {
+              "succ": 96,
+              "safe": 91,
+              "D": 0,
+              "F": 2,
+              "O": 0,
+              "T": 2
+            },
+            "moderate_dr": {
+              "succ": 92,
+              "safe": 75,
+              "D": 2,
+              "F": 5,
+              "O": 0,
+              "T": 1
+            },
+            "ood_degraded_plant": {
+              "succ": 57,
+              "safe": 44,
+              "D": 7,
+              "F": 9,
+              "O": 0,
+              "T": 27
+            },
+            "rough_dr": {
+              "succ": 70,
+              "safe": 49,
+              "D": 5,
+              "F": 18,
+              "O": 0,
+              "T": 7
+            },
+            "wet80_moderate": {
+              "succ": 87,
+              "safe": 74,
+              "D": 2,
+              "F": 10,
+              "O": 0,
+              "T": 1
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            33,
+            44,
+            69
+          ],
+          "wave_mixed_updates": 131,
+          "val56_history_pct": [
+            64.3,
+            80.4,
+            83.9
+          ]
+        },
+        "46": {
+          "n_episodes": 700,
+          "id5_pct": 91.8,
+          "id5_safe_pct": 77.0,
+          "ood2_pct": 53.5,
+          "ood2_safe_pct": 33.0,
+          "all7_pct": 80.86,
+          "safe7_pct": 64.43,
+          "counts": {
+            "success": 566,
+            "safe_success": 451,
+            "success_gt180n": 115,
+            "dock_crash": 18,
+            "fender_crash": 83,
+            "capsize": 0,
+            "out_of_bounds": 2,
+            "timeout": 31
+          },
+          "p95_fender_n": 493.7,
+          "p95_max_force_n": 547.0,
+          "mean_success_duration_s": 10.49,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 99,
+              "safe": 98,
+              "D": 0,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 38,
+              "safe": 22,
+              "D": 9,
+              "F": 38,
+              "O": 2,
+              "T": 13
+            },
+            "mild_dr": {
+              "succ": 97,
+              "safe": 94,
+              "D": 0,
+              "F": 3,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 93,
+              "safe": 73,
+              "D": 0,
+              "F": 7,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 69,
+              "safe": 44,
+              "D": 6,
+              "F": 9,
+              "O": 0,
+              "T": 16
+            },
+            "rough_dr": {
+              "succ": 81,
+              "safe": 50,
+              "D": 3,
+              "F": 14,
+              "O": 0,
+              "T": 2
+            },
+            "wet80_moderate": {
+              "succ": 89,
+              "safe": 70,
+              "D": 0,
+              "F": 11,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            18,
+            37,
+            57
+          ],
+          "wave_mixed_updates": 143,
+          "val56_history_pct": [
+            82.1,
+            87.5,
+            91.1
+          ]
+        }
+      }
+    },
+    "r4_r6_mild": {
+      "cli": "--reward-profile R4 --reward-profile R6 --reward-param r6.k=0.035 --reward-param r6.d_start=2.4 --reward-param r6.v_min=0.14 --reward-param r6.v_span=0.10 --pre-final-min-std 0.20 --skip-val-ineligible",
+      "params": {
+        "r4.k": 1.0,
+        "r4.base_jump": 0.25,
+        "r6.k": 0.035,
+        "r6.d_start": 2.4,
+        "r6.d_span": 0.6,
+        "r6.v_min": 0.14,
+        "r6.v_span": 0.1
+      },
+      "eval_json_local": "runs/reward_screen/phase2_b3_r6mild_5seed_eval_n100.json",
+      "per_seed": {
+        "42": {
+          "n_episodes": 700,
+          "id5_pct": 95.2,
+          "id5_safe_pct": 81.0,
+          "ood2_pct": 57.5,
+          "ood2_safe_pct": 37.0,
+          "all7_pct": 84.43,
+          "safe7_pct": 68.43,
+          "counts": {
+            "success": 591,
+            "safe_success": 479,
+            "success_gt180n": 112,
+            "dock_crash": 16,
+            "fender_crash": 58,
+            "capsize": 0,
+            "out_of_bounds": 6,
+            "timeout": 29
+          },
+          "p95_fender_n": 448.8,
+          "p95_max_force_n": 507.2,
+          "mean_success_duration_s": 10.92,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 99,
+              "safe": 98,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 1
+            },
+            "extreme_ood": {
+              "succ": 49,
+              "safe": 25,
+              "D": 6,
+              "F": 37,
+              "O": 4,
+              "T": 4
+            },
+            "mild_dr": {
+              "succ": 100,
+              "safe": 96,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 95,
+              "safe": 79,
+              "D": 1,
+              "F": 4,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 66,
+              "safe": 49,
+              "D": 4,
+              "F": 6,
+              "O": 1,
+              "T": 23
+            },
+            "rough_dr": {
+              "succ": 88,
+              "safe": 53,
+              "D": 3,
+              "F": 7,
+              "O": 1,
+              "T": 1
+            },
+            "wet80_moderate": {
+              "succ": 94,
+              "safe": 79,
+              "D": 2,
+              "F": 4,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            16,
+            44,
+            59
+          ],
+          "wave_mixed_updates": 141,
+          "val56_history_pct": [
+            91.1,
+            87.5,
+            94.6
+          ]
+        },
+        "43": {
+          "n_episodes": 700,
+          "id5_pct": 92.0,
+          "id5_safe_pct": 77.8,
+          "ood2_pct": 63.0,
+          "ood2_safe_pct": 34.5,
+          "all7_pct": 83.71,
+          "safe7_pct": 65.43,
+          "counts": {
+            "success": 586,
+            "safe_success": 458,
+            "success_gt180n": 128,
+            "dock_crash": 20,
+            "fender_crash": 80,
+            "capsize": 0,
+            "out_of_bounds": 2,
+            "timeout": 12
+          },
+          "p95_fender_n": 537.6,
+          "p95_max_force_n": 628.1,
+          "mean_success_duration_s": 10.57,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 99,
+              "safe": 97,
+              "D": 0,
+              "F": 1,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 52,
+              "safe": 23,
+              "D": 9,
+              "F": 34,
+              "O": 2,
+              "T": 3
+            },
+            "mild_dr": {
+              "succ": 97,
+              "safe": 93,
+              "D": 0,
+              "F": 3,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 95,
+              "safe": 77,
+              "D": 0,
+              "F": 5,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 74,
+              "safe": 46,
+              "D": 7,
+              "F": 10,
+              "O": 0,
+              "T": 9
+            },
+            "rough_dr": {
+              "succ": 83,
+              "safe": 47,
+              "D": 3,
+              "F": 14,
+              "O": 0,
+              "T": 0
+            },
+            "wet80_moderate": {
+              "succ": 86,
+              "safe": 75,
+              "D": 1,
+              "F": 13,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            19,
+            33,
+            53
+          ],
+          "wave_mixed_updates": 147,
+          "val56_history_pct": [
+            80.4,
+            89.3,
+            89.3
+          ]
+        },
+        "44": {
+          "n_episodes": 700,
+          "id5_pct": 70.4,
+          "id5_safe_pct": 53.2,
+          "ood2_pct": 18.5,
+          "ood2_safe_pct": 13.0,
+          "all7_pct": 55.57,
+          "safe7_pct": 41.71,
+          "counts": {
+            "success": 389,
+            "safe_success": 292,
+            "success_gt180n": 97,
+            "dock_crash": 95,
+            "fender_crash": 95,
+            "capsize": 0,
+            "out_of_bounds": 3,
+            "timeout": 118
+          },
+          "p95_fender_n": 542.1,
+          "p95_max_force_n": 4317.5,
+          "mean_success_duration_s": 13.66,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 78,
+              "safe": 69,
+              "D": 9,
+              "F": 8,
+              "O": 0,
+              "T": 5
+            },
+            "extreme_ood": {
+              "succ": 9,
+              "safe": 6,
+              "D": 23,
+              "F": 48,
+              "O": 2,
+              "T": 18
+            },
+            "mild_dr": {
+              "succ": 86,
+              "safe": 76,
+              "D": 6,
+              "F": 1,
+              "O": 0,
+              "T": 7
+            },
+            "moderate_dr": {
+              "succ": 62,
+              "safe": 44,
+              "D": 11,
+              "F": 13,
+              "O": 0,
+              "T": 14
+            },
+            "ood_degraded_plant": {
+              "succ": 28,
+              "safe": 20,
+              "D": 19,
+              "F": 6,
+              "O": 0,
+              "T": 47
+            },
+            "rough_dr": {
+              "succ": 51,
+              "safe": 26,
+              "D": 17,
+              "F": 13,
+              "O": 1,
+              "T": 18
+            },
+            "wet80_moderate": {
+              "succ": 75,
+              "safe": 51,
+              "D": 10,
+              "F": 6,
+              "O": 0,
+              "T": 9
+            }
+          },
+          "final_stage": "wave_moderate",
+          "promo_trigger_updates": [
+            54,
+            70
+          ],
+          "wave_mixed_updates": 0,
+          "val56_history_pct": [
+            62.5
+          ]
+        },
+        "45": {
+          "n_episodes": 700,
+          "id5_pct": 93.4,
+          "id5_safe_pct": 81.2,
+          "ood2_pct": 62.0,
+          "ood2_safe_pct": 39.0,
+          "all7_pct": 84.43,
+          "safe7_pct": 69.14,
+          "counts": {
+            "success": 591,
+            "safe_success": 484,
+            "success_gt180n": 107,
+            "dock_crash": 12,
+            "fender_crash": 71,
+            "capsize": 0,
+            "out_of_bounds": 1,
+            "timeout": 25
+          },
+          "p95_fender_n": 473.9,
+          "p95_max_force_n": 508.8,
+          "mean_success_duration_s": 11.26,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 100,
+              "safe": 100,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 46,
+              "safe": 21,
+              "D": 6,
+              "F": 37,
+              "O": 1,
+              "T": 10
+            },
+            "mild_dr": {
+              "succ": 100,
+              "safe": 93,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "moderate_dr": {
+              "succ": 95,
+              "safe": 79,
+              "D": 0,
+              "F": 5,
+              "O": 0,
+              "T": 0
+            },
+            "ood_degraded_plant": {
+              "succ": 78,
+              "safe": 57,
+              "D": 4,
+              "F": 3,
+              "O": 0,
+              "T": 15
+            },
+            "rough_dr": {
+              "succ": 81,
+              "safe": 52,
+              "D": 2,
+              "F": 17,
+              "O": 0,
+              "T": 0
+            },
+            "wet80_moderate": {
+              "succ": 91,
+              "safe": 82,
+              "D": 0,
+              "F": 9,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            26,
+            35,
+            53
+          ],
+          "wave_mixed_updates": 147,
+          "val56_history_pct": [
+            82.1,
+            89.3,
+            92.9
+          ]
+        },
+        "46": {
+          "n_episodes": 700,
+          "id5_pct": 92.0,
+          "id5_safe_pct": 78.4,
+          "ood2_pct": 55.0,
+          "ood2_safe_pct": 39.5,
+          "all7_pct": 81.43,
+          "safe7_pct": 67.29,
+          "counts": {
+            "success": 570,
+            "safe_success": 471,
+            "success_gt180n": 99,
+            "dock_crash": 18,
+            "fender_crash": 83,
+            "capsize": 0,
+            "out_of_bounds": 3,
+            "timeout": 26
+          },
+          "p95_fender_n": 486.2,
+          "p95_max_force_n": 625.2,
+          "mean_success_duration_s": 10.91,
+          "by_scenario": {
+            "calm_dr": {
+              "succ": 100,
+              "safe": 98,
+              "D": 0,
+              "F": 0,
+              "O": 0,
+              "T": 0
+            },
+            "extreme_ood": {
+              "succ": 40,
+              "safe": 24,
+              "D": 5,
+              "F": 45,
+              "O": 3,
+              "T": 7
+            },
+            "mild_dr": {
+              "succ": 95,
+              "safe": 89,
+              "D": 0,
+              "F": 3,
+              "O": 0,
+              "T": 2
+            },
+            "moderate_dr": {
+              "succ": 91,
+              "safe": 80,
+              "D": 0,
+              "F": 8,
+              "O": 0,
+              "T": 1
+            },
+            "ood_degraded_plant": {
+              "succ": 70,
+              "safe": 55,
+              "D": 5,
+              "F": 10,
+              "O": 0,
+              "T": 15
+            },
+            "rough_dr": {
+              "succ": 83,
+              "safe": 45,
+              "D": 5,
+              "F": 11,
+              "O": 0,
+              "T": 1
+            },
+            "wet80_moderate": {
+              "succ": 91,
+              "safe": 80,
+              "D": 3,
+              "F": 6,
+              "O": 0,
+              "T": 0
+            }
+          },
+          "final_stage": "wave_mixed",
+          "promo_trigger_updates": [
+            18,
+            34,
+            54
+          ],
+          "wave_mixed_updates": 146,
+          "val56_history_pct": [
+            80.4,
+            83.9,
+            87.5
+          ]
+        }
+      }
+    }
+  }
+}
