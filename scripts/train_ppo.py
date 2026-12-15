@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
+from typing import Any
 from marine_visdock.envs import USVBerthingEnv
+from marine_visdock.envs.berthing_env import VALID_REWARD_PROFILES, parse_reward_overrides
 
 
 class BerthingEnvFactory:
@@ -20,6 +23,7 @@ class BerthingEnvFactory:
         env_cfg_path: str | None = None,
         privileged_obs_mode: str = "v1",
         aux_target_mode: str = "default",
+        reward_overrides: dict[str, Any] | None = None,
     ) -> None:
         self.history_len = int(history_len)
         self.history_lags = tuple(int(x) for x in history_lags) if history_lags is not None else None
@@ -29,6 +33,7 @@ class BerthingEnvFactory:
         self.env_cfg_path = env_cfg_path
         self.privileged_obs_mode = str(privileged_obs_mode)
         self.aux_target_mode = str(aux_target_mode)
+        self.reward_overrides = dict(reward_overrides) if reward_overrides is not None else None
 
     def __call__(self, rank: int, stage: str) -> USVBerthingEnv:
         del rank
@@ -42,6 +47,7 @@ class BerthingEnvFactory:
             sensor_noise=self.sensor_noise,
             privileged_obs_mode=self.privileged_obs_mode,
             aux_target_mode=self.aux_target_mode,
+            reward_overrides=self.reward_overrides,
         )
 
 
@@ -142,6 +148,37 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--huber-beta", type=float, default=1.0)
     p.add_argument("--normalize-returns", action="store_true")
     p.add_argument("--init-log-std", type=float, default=-0.55)
+    p.add_argument(
+        "--pre-final-min-std",
+        type=float,
+        default=0.0,
+        help="可选：进入最终课程阶段前的动作探索标准差下界（0 关闭；建议 0.25，防前期探索过早收窄触发 KL 刹车瘫痪）",
+    )
+    p.add_argument(
+        "--reward-profile",
+        action="append",
+        choices=VALID_REWARD_PROFILES,
+        default=None,
+        help="可选（可重复）：启用默认关闭的奖励塑形开关 R1/R2/R3/R4/R6（仅作用于训练环境，不影响物理/判据/基线验证）",
+    )
+    p.add_argument(
+        "--reward-param",
+        action="append",
+        default=None,
+        help="可选（可重复）：覆写白名单奖励塑形参数，格式 key=value（如 r1.k=1.0）",
+    )
+    p.add_argument(
+        "--timeout-credit-mode",
+        type=str,
+        default="bootstrap",
+        choices=("bootstrap", "finite"),
+        help="35s 硬截止超时信用模式：bootstrap=原自举（默认），finite=R5有限期截止不自举",
+    )
+    p.add_argument(
+        "--skip-val-ineligible",
+        action="store_true",
+        help="可选：跳过无选模资格的早期 warmup Val56（保留全部有资格验证点与末轮验证，零 RNG 影响）",
+    )
     p.add_argument("--val-interval", type=int, default=0, help="可选：固定多海况验证集评估间隔（updates，0 表示沿用训练滑窗）")
     p.add_argument("--val-min-progress", type=float, default=0.50, help="固定验证集允许锁定 best_actor.pt 的最小训练进度比例（默认 0.50）")
     p.add_argument("--val-counts", type=str, default="", help="可选：自定义固定验证集各海况局数，如 calm:6,mild:10,moderate:20,rough:20")
@@ -151,6 +188,21 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    torch_threads_raw = os.environ.get("TORCH_NUM_THREADS", "").strip()
+    if torch_threads_raw:
+        try:
+            n_threads = int(torch_threads_raw)
+        except ValueError:
+            n_threads = 0
+        if n_threads > 0:
+            import torch
+
+            torch.set_num_threads(n_threads)
+            try:
+                torch.set_num_interop_threads(1 if n_threads == 1 else min(n_threads, 4))
+            except RuntimeError:
+                pass
+
     from marine_visdock.algos import PPOConfig, train_ppo
 
     args = parse_args()
@@ -179,6 +231,24 @@ def main() -> None:
     cfg_kwargs: dict[str, object] = {}
     if val_sea_state_counts is not None:
         cfg_kwargs["val_sea_state_counts"] = val_sea_state_counts
+
+    reward_overrides = parse_reward_overrides(
+        profiles=args.reward_profile,
+        params=args.reward_param,
+    )
+    # 若启用了 R1 且用户未显式覆写 r1.gamma，则自动对齐训练的 --gamma 以保证 PBRS 与 R5 严格一致
+    if reward_overrides is not None and reward_overrides.get("r1.enabled"):
+        has_explicit_r1_gamma = any(
+            str(item).split("=", 1)[0].strip() == "r1.gamma"
+            for item in (args.reward_param or ())
+        )
+        if not has_explicit_r1_gamma:
+            reward_overrides["r1.gamma"] = float(args.gamma)
+    active_reward_profiles = (
+        [p for p in VALID_REWARD_PROFILES if reward_overrides.get(f"{p.lower()}.enabled")]
+        if reward_overrides is not None
+        else []
+    )
 
     cfg = PPOConfig(
         exp_name=args.exp_name,
@@ -228,6 +298,9 @@ def main() -> None:
         huber_beta=args.huber_beta,
         normalize_returns=args.normalize_returns,
         init_log_std=args.init_log_std,
+        pre_final_min_std=args.pre_final_min_std,
+        timeout_credit_mode=args.timeout_credit_mode,
+        skip_val_ineligible=bool(args.skip_val_ineligible),
         resume_from=args.resume_from,
         save_dir=str(Path(args.save_dir)),
         **cfg_kwargs,
@@ -273,6 +346,11 @@ def main() -> None:
             "aux_est_warmup_scale": float(args.aux_est_warmup_scale),
             "aux_sync_priv_gate": bool(args.aux_sync_priv_gate),
             "aux_decay_end_scale": float(args.aux_decay_end_scale),
+            "pre_final_min_std": float(args.pre_final_min_std),
+            "reward_profiles": active_reward_profiles,
+            "reward_overrides": reward_overrides,
+            "timeout_credit_mode": str(args.timeout_credit_mode),
+            "skip_val_ineligible": bool(args.skip_val_ineligible),
         },
     )
 
@@ -285,9 +363,32 @@ def main() -> None:
         env_cfg_path=args.env_cfg if args.env_cfg else None,
         privileged_obs_mode=args.privileged_obs_mode,
         aux_target_mode=args.aux_target_mode,
+        reward_overrides=reward_overrides,
+    )
+    # Val56 始终使用同观测/DR/噪声的基线奖励环境，确保跨候选 val_return 与 val_score 同标度可比
+    val_factory = (
+        BerthingEnvFactory(
+            history_len=args.history_len,
+            history_lags=history_lags,
+            domain_rand=args.domain_rand,
+            sensor_noise=args.sensor_noise,
+            sea_state=args.sea_state if args.sea_state else None,
+            env_cfg_path=args.env_cfg if args.env_cfg else None,
+            privileged_obs_mode=args.privileged_obs_mode,
+            aux_target_mode=args.aux_target_mode,
+            reward_overrides=None,
+        )
+        if reward_overrides is not None
+        else None
     )
 
-    summary = train_ppo(factory, cfg, use_async_vec=not args.sync_vec, verbose=True)
+    summary = train_ppo(
+        factory,
+        cfg,
+        use_async_vec=not args.sync_vec,
+        verbose=True,
+        val_env_factory=val_factory,
+    )
     print(
         f"[DONE] elapsed={summary['elapsed_s']:.1f}s | final_stage={summary['final_stage']} | "
         f"final_sr={summary['final_success_rate']*100:.1f}% | best_actor={summary['best_actor_path']}"

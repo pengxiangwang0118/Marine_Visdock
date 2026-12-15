@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import statistics
 import subprocess
 import sys
 import threading
@@ -177,13 +178,32 @@ def _extract_health_card(summary_path: Path, run_id: str, label: str) -> dict[st
             trans.append(f"{st}@u{h.get('update')}({step_val // 1000}k)")
         prev_stage = st
     mixed = [h for h in hist if h.get("stage") == "wave_mixed"]
+    moderate = [h for h in hist if h.get("stage") == "wave_moderate"]
     tail = hist[-100:] if len(hist) >= 100 else hist
     kl_stop_rate = (
-        sum(1 for h in mixed if h.get("kl_stopped")) / len(mixed) * 100.0 if mixed else 0.0
+        sum(1 for h in mixed if h.get("kl_stopped")) / len(mixed) * 100.0 if mixed else None
     )
     mean_ep = (
-        sum(float(h.get("epochs_run", 0)) for h in mixed) / len(mixed) if mixed else 0.0
+        sum(float(h.get("epochs_run", 0)) for h in mixed) / len(mixed) if mixed else None
     )
+    mod_kl_rate = (
+        sum(1 for h in moderate if h.get("kl_stopped")) / len(moderate) * 100.0 if moderate else None
+    )
+    mod_mean_ep = (
+        sum(float(h.get("epochs_run", 0)) for h in moderate) / len(moderate) if moderate else None
+    )
+    all_kl_rate = (
+        sum(1 for h in hist if h.get("kl_stopped")) / len(hist) * 100.0 if hist else 0.0
+    )
+    all_mean_ep = (
+        sum(float(h.get("epochs_run", 0)) for h in hist) / len(hist) if hist else 0.0
+    )
+    u20_80_dists = [
+        float(h["terminal_dist_m"])
+        for h in hist
+        if 20 <= int(h.get("update", 0)) <= 80 and h.get("terminal_dist_m") is not None
+    ]
+    u20_80_med_dist = float(statistics.median(u20_80_dists)) if u20_80_dists else None
     mean_vloss = sum(float(h.get("v_loss", 0)) for h in tail) / len(tail) if tail else 0.0
     mean_ev = sum(float(h.get("explained_var", 0)) for h in tail) / len(tail) if tail else 0.0
     end_std = float(hist[-1].get("action_std", 0.0)) if hist else 0.0
@@ -201,8 +221,13 @@ def _extract_health_card(summary_path: Path, run_id: str, label: str) -> dict[st
         "final_train_sr_pct": round(float(data.get("final_success_rate", 0.0)) * 100.0, 2),
         "transitions": trans,
         "wave_mixed_upds": len(mixed),
-        "kl_stopped_pct": round(kl_stop_rate, 1),
-        "mean_epochs": round(mean_ep, 2),
+        "kl_stopped_pct": round(kl_stop_rate, 1) if kl_stop_rate is not None else None,
+        "mean_epochs": round(mean_ep, 2) if mean_ep is not None else None,
+        "moderate_kl_stopped_pct": round(mod_kl_rate, 1) if mod_kl_rate is not None else None,
+        "moderate_mean_epochs": round(mod_mean_ep, 2) if mod_mean_ep is not None else None,
+        "all_kl_stopped_pct": round(all_kl_rate, 1),
+        "all_mean_epochs": round(all_mean_ep, 2),
+        "u20_80_median_dist_m": round(u20_80_med_dist, 3) if u20_80_med_dist is not None else None,
         "tail100_vloss": round(mean_vloss, 4),
         "tail100_ev": round(mean_ev, 3),
         "end_action_std": round(end_std, 3),
@@ -250,10 +275,12 @@ def _build_cmd(
 
 
 def _validate_cmds_with_parser(jobs: list[dict[str, Any]]) -> None:
-    """Validate every generated command strictly against scripts/train_ppo.py's parser."""
+    """Validate every generated command strictly against train_ppo CLI, reward allowlist, and PPOConfig."""
     sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
     sys.path.insert(0, str(PROJECT_ROOT / "src"))
     import train_ppo  # type: ignore
+    from marine_visdock.algos import PPOConfig
+    from marine_visdock.envs.berthing_env import parse_reward_overrides
 
     orig_argv = list(sys.argv)
     try:
@@ -263,6 +290,61 @@ def _validate_cmds_with_parser(jobs: list[dict[str, Any]]) -> None:
             args = train_ppo.parse_args()
             assert args.seed == job["seed"]
             assert args.total_timesteps == job["total_timesteps"]
+            # Also validate reward allowlist & PPOConfig bounds so --dry-run catches invalid params upfront
+            parse_reward_overrides(profiles=args.reward_profile, params=args.reward_param)
+            stages = tuple(s.strip() for s in args.stages.split(",") if s.strip())
+            stage_dr_scales = tuple(
+                float(s.strip()) for s in args.stage_dr_scales.split(",") if s.strip()
+            )
+            PPOConfig(
+                exp_name=args.exp_name,
+                seed=args.seed,
+                device=args.device,
+                total_timesteps=args.total_timesteps,
+                num_envs=args.num_envs,
+                num_steps=args.num_steps,
+                num_minibatches=args.num_minibatches,
+                update_epochs=args.update_epochs,
+                use_privileged_critic=args.privileged_critic or args.oracle_actor,
+                oracle_actor=args.oracle_actor,
+                priv_warmup_stage=args.priv_warmup_stage.strip(),
+                priv_warmup_updates=args.priv_warmup_updates,
+                priv_static_noise_std=args.priv_static_noise_std,
+                priv_static_dropout=args.priv_static_dropout,
+                aux_est_coef=args.aux_est_coef,
+                aux_mode=args.aux_mode,
+                est_lr_ratio=args.est_lr_ratio,
+                aux_est_warmup_stage=args.aux_est_warmup_stage.strip(),
+                aux_est_warmup_scale=args.aux_est_warmup_scale,
+                aux_sync_priv_gate=args.aux_sync_priv_gate,
+                aux_decay_end_scale=args.aux_decay_end_scale,
+                curriculum_stages=stages,
+                stage_dr_scales=stage_dr_scales,
+                promote_success_rate=args.promote_sr,
+                promote_min_episodes=args.promote_min_eps,
+                val_interval_updates=args.val_interval,
+                val_min_progress=args.val_min_progress,
+                learning_rate=args.lr,
+                min_learning_rate=args.min_lr,
+                lr_decay_after_final_stage=args.lr_decay_after_final_stage,
+                critic_lr_ratio=args.critic_lr_ratio,
+                gamma=args.gamma,
+                ent_coef=args.ent_coef,
+                ent_coef_end=args.ent_coef_end,
+                target_kl=None if args.target_kl <= 0.0 else float(args.target_kl),
+                action_mean_bound_coef=args.action_mean_bound_coef,
+                critic_arch=args.critic_arch,
+                activation=args.activation,
+                use_layer_norm=args.layer_norm,
+                use_obs_norm=args.obs_norm,
+                use_huber_vloss=args.huber_vloss,
+                huber_beta=args.huber_beta,
+                normalize_returns=args.normalize_returns,
+                init_log_std=args.init_log_std,
+                pre_final_min_std=args.pre_final_min_std,
+                timeout_credit_mode=args.timeout_credit_mode,
+                skip_val_ineligible=bool(args.skip_val_ineligible),
+            )
     finally:
         sys.argv = orig_argv
 

@@ -44,7 +44,164 @@ PRIVILEGED_OBS_DIM = 12
 PRIVILEGED_OBS_V2_DIM = 35
 VALID_PRIVILEGED_OBS_MODES: tuple[str, ...] = ("v1", "v2")
 VALID_AUX_TARGET_MODES: tuple[str, ...] = ("default", "pure6", "pure9")
+VALID_REWARD_PROFILES: tuple[str, ...] = ("R1", "R2", "R3", "R4", "R6")
 MULTISCALE_HISTORY_LAGS: tuple[int, ...] = (0, 1, 2, 5, 10, 20, 40, 70)
+
+_REWARD_SHAPING_DEFAULTS: dict[str, Any] = {
+    # R1: Early outer-approach PBRS (only active in calm_easy & wave_mild)
+    "r1.enabled": False,
+    "r1.k": 0.8,
+    "r1.d_far": 4.0,
+    "r1.d_near": 2.4,
+    "r1.gamma": 0.995,
+    # R2: Directional closing-speed braking margin (blended smoothly over d in [0.40, 3.8] m)
+    "r2.enabled": False,
+    "r2.a_b": 0.10,
+    "r2.v_max": 0.62,
+    "r2.eta": 0.35,
+    "r2.k": 0.14,
+    "r2.dv": 0.25,
+    "r2.d_in": 0.40,
+    "r2.d_in_span": 0.40,
+    "r2.d_out": 3.8,
+    "r2.d_out_span": 1.0,
+    # R3: Pre-entrance lateral & yaw-projected clearance margin (x in [-4.0, -1.30] m)
+    "r3.enabled": False,
+    "r3.k": 0.035,
+    "r3.margin": 0.12,
+    "r3.dy": 0.30,
+    "r3.x_far": -4.0,
+    "r3.x_far_span": 0.90,
+    "r3.x_near": -1.30,
+    "r3.x_near_span": 0.35,
+    # R4: Bounded episode high-water-mark excess fender force credit (F > 180 N)
+    "r4.enabled": False,
+    "r4.k": 1.0,
+    "r4.base_jump": 0.25,
+    # R6: Early outer-berth stall/loiter cost (default calm_easy only; breaks V_hover > -10 trap)
+    "r6.enabled": False,
+    "r6.k": 0.045,
+    "r6.d_start": 1.6,
+    "r6.d_span": 0.6,
+    "r6.v_min": 0.22,
+    "r6.v_span": 0.14,
+    "r6.include_mild": False,
+}
+
+
+def _smoothstep01(z: float) -> float:
+    """C1 smoothstep S(z) = p^2 * (3 - 2p), p = clip(z, 0, 1)."""
+    p = min(1.0, max(0.0, float(z)))
+    return p * p * (3.0 - 2.0 * p)
+
+
+def _quadstep01(z: float) -> float:
+    """Bounded quadratic ramp Q(z) = clip(z, 0, 1)^2."""
+    p = min(1.0, max(0.0, float(z)))
+    return p * p
+
+
+def parse_reward_overrides(
+    *,
+    profiles: tuple[str, ...] | list[str] | None = None,
+    params: tuple[str, ...] | list[str] | None = None,
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """严格白名单解析可选奖励塑形开关（全部默认关闭，严禁触碰物理/成功/安全红线）。"""
+    if not profiles and not params and not overrides:
+        return None
+
+    cfg: dict[str, Any] = dict(_REWARD_SHAPING_DEFAULTS)
+
+    if profiles:
+        for raw_prof in profiles:
+            prof = str(raw_prof).strip().upper()
+            if prof not in VALID_REWARD_PROFILES:
+                raise ValueError(
+                    f"Unknown reward profile '{raw_prof}'. Valid: {VALID_REWARD_PROFILES}"
+                )
+            cfg[f"{prof.lower()}.enabled"] = True
+
+    def _assign_key(key: str, raw_val: Any) -> None:
+        k = str(key).strip()
+        if k not in _REWARD_SHAPING_DEFAULTS:
+            raise ValueError(
+                f"Disallowed or unknown reward override key '{k}'. "
+                f"Allowed keys: {sorted(_REWARD_SHAPING_DEFAULTS.keys())}"
+            )
+        default_v = _REWARD_SHAPING_DEFAULTS[k]
+        if isinstance(default_v, bool):
+            if isinstance(raw_val, bool):
+                cfg[k] = raw_val
+            elif isinstance(raw_val, str):
+                lv = raw_val.strip().lower()
+                if lv in ("1", "true", "yes", "on"):
+                    cfg[k] = True
+                elif lv in ("0", "false", "no", "off"):
+                    cfg[k] = False
+                else:
+                    raise ValueError(f"Invalid boolean value for '{k}': {raw_val!r}")
+            else:
+                raise ValueError(f"Invalid boolean value for '{k}': {raw_val!r}")
+        else:
+            if isinstance(raw_val, bool):
+                raise ValueError(f"Numeric reward parameter '{k}' cannot be bool.")
+            val = float(raw_val)
+            if not np.isfinite(val):
+                raise ValueError(f"Reward parameter '{k}' must be finite, got {raw_val!r}")
+            cfg[k] = val
+
+    if overrides:
+        if not isinstance(overrides, dict):
+            raise TypeError(f"reward_overrides must be dict or None, got {type(overrides).__name__}")
+        for k, v in overrides.items():
+            _assign_key(k, v)
+
+    if params:
+        for item in params:
+            s = str(item).strip()
+            if "=" not in s:
+                raise ValueError(f"Invalid --reward-param '{item}': expected key=value.")
+            k, v = s.split("=", 1)
+            _assign_key(k, v.strip())
+
+    # 严格数值范围校验（保证各项有界、非负系数、合法区间）
+    if not (0.0 <= cfg["r1.k"] <= 5.0):
+        raise ValueError(f"r1.k must be within [0, 5], got {cfg['r1.k']}")
+    if cfg["r1.d_near"] < 0.40 or cfg["r1.d_far"] <= cfg["r1.d_near"]:
+        raise ValueError(
+            f"Require 0.40 <= r1.d_near < r1.d_far, got d_near={cfg['r1.d_near']}, d_far={cfg['r1.d_far']}"
+        )
+    if not (0.0 < cfg["r1.gamma"] <= 1.0):
+        raise ValueError(f"r1.gamma must be within (0, 1], got {cfg['r1.gamma']}")
+
+    if cfg["r2.a_b"] <= 0.0 or cfg["r2.v_max"] < 0.25 or cfg["r2.dv"] <= 0.0:
+        raise ValueError("Invalid R2 braking parameters (require a_b>0, v_max>=0.25, dv>0).")
+    if not (0.0 <= cfg["r2.eta"] <= 1.0) or not (0.0 <= cfg["r2.k"] <= 2.0):
+        raise ValueError("Invalid R2 eta/k bounds (require eta in [0,1], k in [0,2]).")
+    if cfg["r2.d_in"] < 0.40 or cfg["r2.d_in_span"] <= 0.0 or cfg["r2.d_out_span"] <= 0.0:
+        raise ValueError("Invalid R2 window bounds (require d_in>=0.40, spans>0).")
+    if cfg["r2.d_out"] <= cfg["r2.d_in"]:
+        raise ValueError("Invalid R2 window bounds (require d_out > d_in).")
+
+    if not (0.0 <= cfg["r3.k"] <= 1.0) or not (0.0 <= cfg["r3.margin"] <= 0.50) or cfg["r3.dy"] <= 0.0:
+        raise ValueError("Invalid R3 parameters (require k in [0,1], margin in [0,0.5], dy>0).")
+    if cfg["r3.x_far_span"] <= 0.0 or cfg["r3.x_near_span"] <= 0.0 or cfg["r3.x_near"] <= cfg["r3.x_far"]:
+        raise ValueError("Invalid R3 x-window parameters (require x_far < x_near, spans > 0).")
+
+    if not (0.0 <= cfg["r4.k"] <= 5.0) or not (0.0 <= cfg["r4.base_jump"] <= 1.0):
+        raise ValueError("Invalid R4 parameters (require k in [0,5], base_jump in [0,1]).")
+
+    if not (0.0 <= cfg["r6.k"] <= 0.25):
+        raise ValueError(f"r6.k must be within [0, 0.25], got {cfg['r6.k']}")
+    if cfg["r6.d_start"] < 1.0 or cfg["r6.d_span"] <= 0.0:
+        raise ValueError("Invalid R6 distance window (require d_start>=1.0, d_span>0).")
+    if not (0.0 <= cfg["r6.v_min"] <= 1.0) or cfg["r6.v_span"] <= 0.0:
+        raise ValueError("Invalid R6 speed gate (require v_min in [0,1], v_span>0).")
+
+    if not any(cfg[f"{p.lower()}.enabled"] for p in VALID_REWARD_PROFILES):
+        return None
+    return cfg
 
 
 def validate_history_lags(
@@ -103,6 +260,7 @@ class USVBerthingEnv(gym.Env):
         render_mode: str | None = None,
         render_width: int = 800,
         render_height: int = 450,
+        reward_overrides: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
 
@@ -211,6 +369,17 @@ class USVBerthingEnv(gym.Env):
         self._near_speed_radius_m = float(self.rw.get("near_speed_radius_m", 2.4))
         self._precision_radius_m = float(self.rw.get("precision_radius_m", 0.75))
 
+        # 可选奖励塑形开关（默认全关；严禁修改物理、成功判据与安全阈值）
+        self._reward_shaping = parse_reward_overrides(overrides=reward_overrides)
+        self.reward_overrides: dict[str, Any] | None = (
+            dict(self._reward_shaping) if self._reward_shaping is not None else None
+        )
+        self._r1_on = bool(self._reward_shaping and self._reward_shaping["r1.enabled"])
+        self._r2_on = bool(self._reward_shaping and self._reward_shaping["r2.enabled"])
+        self._r3_on = bool(self._reward_shaping and self._reward_shaping["r3.enabled"])
+        self._r4_on = bool(self._reward_shaping and self._reward_shaping["r4.enabled"])
+        self._r6_on = bool(self._reward_shaping and self._reward_shaping["r6.enabled"])
+
         # 构建 MuJoCo 模型、数据与 6-DOF Fossen 物理引擎
         self.model = mujoco.MjModel.from_xml_path(str(self.xml_path))
         self.data = mujoco.MjData(self.model)
@@ -290,6 +459,13 @@ class USVBerthingEnv(gym.Env):
         # 回合运行期状态缓存
         self._step_count = 0
         self._hold_steps = 0
+        self._strict_consec_hold_steps = 0
+        self._max_strict_consec_hold_steps = 0
+        self._r1_active_ep = False
+        self._r6_active_ep = False
+        self._prev_r1_pot = 0.0
+        self._last_r1_pot = 0.0
+        self._r4_peak_risk = 0.0
         self._prev_action = np.zeros(2, dtype=np.float64)
         self._prev_dist = 0.0
         self._prev_guide_dist = 0.0
@@ -598,6 +774,17 @@ class USVBerthingEnv(gym.Env):
             return self._build_privileged_obs_v2(st)
         return self._build_privileged_obs_v1()
 
+    def _compute_r1_potential(self, dist_m: float) -> float:
+        """R1 外缘折现位置势（仅在 calm_easy/wave_mild 回合激活，d <= d_near 内梯度归零）。"""
+        if not self._r1_active_ep or self._reward_shaping is None:
+            return 0.0
+        k = float(self._reward_shaping["r1.k"])
+        if k <= 0.0:
+            return 0.0
+        d_far = float(self._reward_shaping["r1.d_far"])
+        d_near = float(self._reward_shaping["r1.d_near"])
+        return k * _smoothstep01((d_far - float(dist_m)) / max(d_far - d_near, 1e-6))
+
     def _is_within_berth_criteria(self, state: USVState6DOF) -> bool:
         """判断当前单帧是否同时满足精准靠泊的位置、航向与低速停稳判据。"""
         dist = float(np.hypot(state.pos_world[0] - self.target_xy[0], state.pos_world[1] - self.target_xy[1]))
@@ -634,10 +821,14 @@ class USVBerthingEnv(gym.Env):
             "dist_m": dist,
             "yaw_err_deg": yaw_err_deg,
             "speed_mps": state.speed_horizontal,
+            "yaw_rate_radps": abs(float(state.vel_body[5])),
             "max_tilt_deg": state.max_tilt_deg,
             "max_tilt_ep_deg": float(self._max_tilt_ep_deg),
             "hold_steps": self._hold_steps,
             "hold_progress": float(self._hold_steps / self.hold_steps_required),
+            "strict_consec_hold_steps": self._strict_consec_hold_steps,
+            "max_strict_consec_hold_steps": self._max_strict_consec_hold_steps,
+            "r1_potential_next": float(self._last_r1_pot),
             "fender_force_n": float(self._last_contact.fender_normal_force),
             "dock_force_n": float(self._last_contact.dock_normal_force),
             "max_fender_force_ep_n": float(self._max_fender_force_ep),
@@ -716,6 +907,8 @@ class USVBerthingEnv(gym.Env):
 
         self._step_count = 0
         self._hold_steps = 0
+        self._strict_consec_hold_steps = 0
+        self._max_strict_consec_hold_steps = 0
         self._prev_action[:] = 0.0
         dx0 = float(state.pos_world[0] - self.target_xy[0])
         dy0 = float(state.pos_world[1] - self.target_xy[1])
@@ -723,6 +916,16 @@ class USVBerthingEnv(gym.Env):
         self._prev_guide_dist = float(np.hypot(dx0, self.guide_y_scale * dy0))
         init_yaw_err = wrap_angle_rad(state.euler_rpy[2] - self.target_yaw)
         self._prev_head_pot = float(np.exp(-self._prev_dist / 3.0) * np.cos(init_yaw_err))
+        self._r1_active_ep = bool(self._r1_on and self.curriculum_stage in ("calm_easy", "wave_mild"))
+        r6_stages = (
+            ("calm_easy", "wave_mild")
+            if (self._reward_shaping is not None and self._reward_shaping["r6.include_mild"])
+            else ("calm_easy",)
+        )
+        self._r6_active_ep = bool(self._r6_on and self.curriculum_stage in r6_stages)
+        self._prev_r1_pot = self._compute_r1_potential(self._prev_dist)
+        self._last_r1_pot = self._prev_r1_pot
+        self._r4_peak_risk = 0.0
         self._max_fender_force_ep = 0.0
         self._max_dock_force_ep = 0.0
         self._max_tilt_ep_deg = state.max_tilt_deg
@@ -837,6 +1040,26 @@ class USVBerthingEnv(gym.Env):
             * float(np.exp(-((dist / self._near_speed_radius_m) ** 2)))
             * min(speed_xy / 1.0, 2.0)
         )
+        if self._r2_on and self._reward_shaping is not None:
+            rs = self._reward_shaping
+            rot_wb = self.data.xmat[self.hydro.body_id].reshape(3, 3)
+            vel_world_xy = rot_wb[:2, :] @ state.vel_body[:3]
+            v_close = max(
+                0.0,
+                -(dx * float(vel_world_xy[0]) + dy * float(vel_world_xy[1])) / max(dist, 1e-6),
+            )
+            d_in = float(rs["r2.d_in"])
+            w_r2 = _smoothstep01((dist - d_in) / float(rs["r2.d_in_span"])) * _smoothstep01(
+                (float(rs["r2.d_out"]) - dist) / float(rs["r2.d_out_span"])
+            )
+            v_ref = min(
+                float(rs["r2.v_max"]),
+                float(np.sqrt(self.speed_tol_mps**2 + 2.0 * float(rs["r2.a_b"]) * max(0.0, dist - d_in))),
+            )
+            r_brake = -float(rs["r2.k"]) * _quadstep01((v_close - v_ref) / float(rs["r2.dv"]))
+            r_near_speed = (1.0 - w_r2) * r_near_speed + w_r2 * (
+                float(rs["r2.eta"]) * r_near_speed + r_brake
+            )
 
         # 仅在泊位极近距（默认 d < precision_radius_m）激活居中 + 对正 + 低速三重精停吸引
         r_prec = (
@@ -899,6 +1122,39 @@ class USVBerthingEnv(gym.Env):
             + r_wall
             + r_fender
         )
+        if self._r3_on and self._reward_shaping is not None:
+            rs = self._reward_shaping
+            rho_y = 0.54 * abs(float(np.cos(yaw))) + 1.0 * abs(float(np.sin(yaw)))
+            w_r3 = _smoothstep01(
+                (x - float(rs["r3.x_far"])) / float(rs["r3.x_far_span"])
+            ) * _smoothstep01((float(rs["r3.x_near"]) - x) / float(rs["r3.x_near_span"]))
+            r_r3 = (
+                -float(rs["r3.k"])
+                * w_r3
+                * _quadstep01((abs(y) + rho_y - (1.06 - float(rs["r3.margin"]))) / float(rs["r3.dy"]))
+            )
+            reward += r_r3
+        if self._r4_on and self._reward_shaping is not None:
+            rs = self._reward_shaping
+            if peak_fender_force > self.fender_safe_force_n:
+                base_j = float(rs["r4.base_jump"])
+                f_span = max(self.fender_crash_force_n - self.fender_safe_force_n, 1e-6)
+                q_risk = base_j + (1.0 - base_j) * float(
+                    np.clip((peak_fender_force - self.fender_safe_force_n) / f_span, 0.0, 1.0)
+                )
+            else:
+                q_risk = 0.0
+            new_peak_risk = max(self._r4_peak_risk, q_risk)
+            if new_peak_risk > self._r4_peak_risk:
+                reward += -float(rs["r4.k"]) * (new_peak_risk - self._r4_peak_risk)
+                self._r4_peak_risk = new_peak_risk
+        if self._r6_active_ep and self._reward_shaping is not None:
+            rs = self._reward_shaping
+            w_r6_dist = _smoothstep01((dist - float(rs["r6.d_start"])) / float(rs["r6.d_span"]))
+            if w_r6_dist > 0.0:
+                v_guide = (self._prev_guide_dist - guide_dist) / max(self.dt_ctrl, 1e-6)
+                w_r6_stall = _smoothstep01((float(rs["r6.v_min"]) - v_guide) / float(rs["r6.v_span"]))
+                reward += -float(rs["r6.k"]) * w_r6_dist * w_r6_stall
 
         # ---------- 3. 判定终止、停稳成功与截断 ----------
         terminated = False
@@ -908,10 +1164,14 @@ class USVBerthingEnv(gym.Env):
         in_berth_ok = self._is_within_berth_criteria(state)
         if in_berth_ok and peak_dock_force <= 1.0 and peak_fender_force <= self.fender_safe_force_n:
             self._hold_steps += 1
+            self._strict_consec_hold_steps += 1
+            if self._strict_consec_hold_steps > self._max_strict_consec_hold_steps:
+                self._max_strict_consec_hold_steps = self._strict_consec_hold_steps
             center_weight = 0.5 + 0.5 * float(np.exp(-((dy / 0.22) ** 2)))
             reward += rw["hold_step_bonus"] * center_weight
         else:
             self._hold_steps = max(0, self._hold_steps - 2) if dist < 0.50 else 0
+            self._strict_consec_hold_steps = 0
 
         # 按安全优先级依次判定终止事件
         if peak_dock_force > self.dock_crash_force_n:
@@ -944,6 +1204,15 @@ class USVBerthingEnv(gym.Env):
         elif self._step_count >= self.max_episode_steps:
             truncated = True
             event = "timeout"
+
+        if self._r1_active_ep and self._reward_shaping is not None:
+            r1_pot_next = 0.0 if terminated else self._compute_r1_potential(dist)
+            r1_gamma = float(self._reward_shaping["r1.gamma"])
+            reward += r1_gamma * r1_pot_next - self._prev_r1_pot
+            self._prev_r1_pot = r1_pot_next
+            self._last_r1_pot = r1_pot_next
+        else:
+            self._last_r1_pot = 0.0
 
         self._prev_dist = dist
         self._prev_guide_dist = guide_dist

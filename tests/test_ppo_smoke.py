@@ -1051,3 +1051,54 @@ def test_ppo_stage4_pure9_and_aux_cosine_decay_smoke(tmp_path: Path) -> None:
     assert info["format"] == ACTOR_ONLY_FORMAT
     assert info["zero_privileged_verified"] is True
     assert info["explicit_est_dim"] == 0
+
+
+def test_ppo_pre_final_min_std_floor_and_release_smoke(tmp_path: Path) -> None:
+    """验证 pre_final_min_std 前置阶段托底、参数本体同步钳位、进入最终阶段平滑解除及零特权导出。"""
+    with pytest.raises(ValueError, match="pre_final_min_std"):
+        PPOConfig(pre_final_min_std=-0.1)
+    with pytest.raises(ValueError, match="pre_final_min_std"):
+        PPOConfig(pre_final_min_std=1.5)
+
+    # 故意以极小 init_log_std=-2.0 (std≈0.135) 起步，验证前置阶段立即被托起到 0.25，进最终阶段立即解除下界
+    run_dir = tmp_path / "pre_final_std_floor"
+    cfg = PPOConfig(
+        exp_name="smoke_pre_final_min_std",
+        seed=91,
+        device="cpu",
+        total_timesteps=512,
+        num_envs=2,
+        num_steps=64,
+        num_minibatches=4,
+        update_epochs=2,
+        hidden_dims=(64, 64),
+        critic_hidden_dims=(128, 64),
+        critic_arch="residual",
+        use_privileged_critic=True,
+        init_log_std=-2.0,
+        pre_final_min_std=0.25,
+        curriculum_stages=("calm_easy", "wave_mixed"),
+        stage_dr_scales=(0.5, 1.0),
+        promote_success_rate=0.0,
+        promote_min_episodes=1,
+        save_dir=str(run_dir),
+    )
+    summary = train_ppo(_AsyncSmokeFactory("v2", "pure6"), cfg, use_async_vec=False, verbose=False)
+    hist = summary["history"]
+    assert len(hist) == 4
+    # 第 1 轮在 calm_easy：托底必须立刻把有效标准差与参数本体抬到 >= 0.25
+    assert hist[0]["stage"] == "calm_easy"
+    assert hist[0]["min_action_std"] == pytest.approx(0.25, abs=1e-5)
+    assert hist[0]["action_std"] >= 0.25 - 1e-5
+    # 晋级到最终阶段 wave_mixed 后：托底立刻解除回默认 exp(-2.5)，且首轮不会断崖跌回 0.135
+    final_rows = [h for h in hist if h["stage"] == "wave_mixed"]
+    assert len(final_rows) >= 2
+    assert final_rows[0]["min_action_std"] == pytest.approx(float(np.exp(-2.5)), abs=1e-5)
+    assert final_rows[0]["action_std"] > 0.20
+
+    # 核对模型参数本体与导出零特权合规
+    full_ckpt = torch.load(run_dir / "last_full.pt", map_location="cpu", weights_only=False)
+    assert full_ckpt["meta"]["pre_final_min_std"] == pytest.approx(0.25)
+    info = resolve_actor_obs_config(run_dir / "last_actor.pt", allow_oracle=False)
+    assert info["format"] == ACTOR_ONLY_FORMAT
+    assert info["zero_privileged_verified"] is True

@@ -449,6 +449,7 @@ class ActorCritic(nn.Module):
         self.priv_static_noise_std = float(priv_static_noise_std)
         self.priv_static_dropout = float(priv_static_dropout)
         self._priv_gate: float = 1.0
+        self._min_log_std: float = -2.5
         if self.oracle_actor and self.privileged_dim <= 0:
             raise ValueError("oracle_actor=True requires privileged_dim > 0.")
         self.actor_priv_dim = self.privileged_dim if self.oracle_actor else 0
@@ -537,6 +538,15 @@ class ActorCritic(nn.Module):
         """设置 Critic 特权通道门控系数 gate ∈ [0, 1]（0 表示完全屏蔽特权底牌）。"""
         self._priv_gate = float(np.clip(gate, 0.0, 1.0))
 
+    def set_min_log_std(self, min_log_std: float) -> None:
+        """设置策略探索标准差的对数下界（用于进入最终课程阶段前防探索过早坍缩）。"""
+        self._min_log_std = float(np.clip(min_log_std, -2.5, 0.5))
+
+    def clamp_actor_logstd_(self) -> None:
+        """将 actor_logstd 参数本体同步钳位到当前合法区间，避免解除下界时发生断崖跳变。"""
+        with torch.no_grad():
+            self.actor_logstd.clamp_(self._min_log_std, 0.5)
+
     def _regularize_critic_priv(
         self, privileged_obs: torch.Tensor, *, apply_priv_reg: bool = False
     ) -> torch.Tensor:
@@ -616,7 +626,7 @@ class ActorCritic(nn.Module):
         action_mean, actor_feat, est_pred = self.actor.forward_with_features_and_est(
             self._actor_input(obs, privileged_obs)
         )
-        clamped_logstd = torch.clamp(self.actor_logstd, -2.5, 0.5)
+        clamped_logstd = torch.clamp(self.actor_logstd, self._min_log_std, 0.5)
         action_std = torch.exp(clamped_logstd).expand_as(action_mean)
         probs = Normal(action_mean, action_std)
         value = self.get_value(obs, privileged_obs, apply_priv_reg=apply_priv_reg)
@@ -771,6 +781,9 @@ class PPOConfig:
     use_layer_norm: bool = False
     use_obs_norm: bool = False
     init_log_std: float = -0.55
+    pre_final_min_std: float = 0.0
+    timeout_credit_mode: str = "bootstrap"
+    skip_val_ineligible: bool = False
     use_privileged_critic: bool = False
     oracle_actor: bool = False
     priv_warmup_stage: str = ""
@@ -840,6 +853,14 @@ def _validate_ppo_config(cfg: PPOConfig) -> None:
         )
     if cfg.ent_coef_end is not None and float(cfg.ent_coef_end) < 0.0:
         raise ValueError(f"ent_coef_end must be >= 0, got {cfg.ent_coef_end}.")
+    if not (0.0 <= float(cfg.pre_final_min_std) <= 1.0):
+        raise ValueError(
+            f"pre_final_min_std must be within [0.0, 1.0], got {cfg.pre_final_min_std}."
+        )
+    if str(cfg.timeout_credit_mode).lower().strip() not in ("bootstrap", "finite"):
+        raise ValueError(
+            f"timeout_credit_mode must be 'bootstrap' or 'finite', got {cfg.timeout_credit_mode!r}."
+        )
     if cfg.oracle_actor and not cfg.use_privileged_critic:
         raise ValueError("oracle_actor=True requires use_privileged_critic=True.")
     if cfg.priv_warmup_stage and cfg.priv_warmup_stage not in cfg.curriculum_stages:
@@ -1015,6 +1036,7 @@ def train_ppo(
     cfg: PPOConfig,
     use_async_vec: bool = True,
     verbose: bool = True,
+    val_env_factory: Callable[[int, str], gym.Env] | None = None,
 ) -> dict[str, Any]:
     """执行完整 PPO 训练闭环，返回训练摘要与最佳权重路径。"""
     _validate_ppo_config(cfg)
@@ -1051,7 +1073,7 @@ def train_ppo(
             cur_dr_scale = 1.0
 
         if cfg.val_interval_updates > 0:
-            val_env = env_factory(999, cfg.curriculum_stages[-1])
+            val_env = (val_env_factory or env_factory)(999, cfg.curriculum_stages[-1])
             if hasattr(val_env, "set_dr_scale"):
                 val_env.set_dr_scale(1.0)
 
@@ -1239,19 +1261,42 @@ def train_ppo(
                 aux_tag = f" aux={cfg.aux_est_coef:g}({len(aux_target_indices)}d/{env_aux_target_mode}{aux_sync_suffix}{aux_decay_suffix})"
             else:
                 aux_tag = ""
+            pre_std_tag = (
+                f" | pre_min_std={cfg.pre_final_min_std:g}"
+                if float(cfg.pre_final_min_std) > 0.0
+                else ""
+            )
+            timeout_tag = (
+                f" | timeout={cfg.timeout_credit_mode}"
+                if str(cfg.timeout_credit_mode).lower().strip() != "bootstrap"
+                else ""
+            )
+            skip_val_tag = " | skip_val_ineligible=True" if cfg.skip_val_ineligible else ""
             print(
                 f"[PPO] Start '{cfg.exp_name}' | mode={mode_tag} | device={device} | "
                 f"envs={cfg.num_envs} | updates={num_updates} ({num_updates * batch_size:,} steps) | "
                 f"actor={list(agent.hidden_dims)}{aux_tag} critic={list(agent.critic_hidden_dims)}({agent.critic_arch},p={priv_dim}/{env_priv_mode}) "
-                f"act={agent.activation} ln={agent.use_layer_norm} obsnorm={agent.use_obs_norm} | "
+                f"act={agent.activation} ln={agent.use_layer_norm} obsnorm={agent.use_obs_norm}{pre_std_tag}{timeout_tag}{skip_val_tag} | "
                 f"lags={env_history_lags} | stages={list(cfg.curriculum_stages)}",
                 flush=True,
             )
+
+        pre_final_min_log_std = (
+            max(-2.5, float(np.log(cfg.pre_final_min_std)))
+            if float(cfg.pre_final_min_std) > 0.0
+            else -2.5
+        )
 
         for update in range(1, num_updates + 1):
             in_final_stage_now = stage_idx + 1 >= len(cfg.curriculum_stages)
             if in_final_stage_now and final_stage_start_update is None:
                 final_stage_start_update = update
+
+            if pre_final_min_log_std > -2.5 and not in_final_stage_now:
+                agent.set_min_log_std(pre_final_min_log_std)
+                agent.clamp_actor_logstd_()
+            else:
+                agent.set_min_log_std(-2.5)
 
             if cfg.lr_decay_after_final_stage:
                 if final_stage_start_update is None:
@@ -1360,19 +1405,31 @@ def train_ppo(
                                 ][None, :]
                             )
                         if trunc_np[i] and not term_np[i] and final_mask[i]:
-                            f_obs_t = torch.as_tensor(
-                                infos["final_obs"][i], dtype=torch.float32, device=device
-                            ).unsqueeze(0)
-                            f_priv_t = None
-                            if priv_dim > 0 and "privileged_obs" in final_info:
-                                f_priv_t = torch.as_tensor(
-                                    final_info["privileged_obs"][i],
-                                    dtype=torch.float32,
-                                    device=device,
+                            ev_trunc = str(final_info["event"][i]) if "event" in final_info else "unknown"
+                            is_finite_timeout = (
+                                str(cfg.timeout_credit_mode).lower().strip() == "finite"
+                                and ev_trunc == "timeout"
+                            )
+                            if is_finite_timeout:
+                                # R5 有限期截止信用：35s 硬截止后无未来延续收益；若合用 R1 则精确扣回末态势能
+                                if "r1_potential_next" in final_info:
+                                    r1_pot_final = float(final_info["r1_potential_next"][i])
+                                    if r1_pot_final != 0.0:
+                                        reward_boot[i] -= cfg.gamma * r1_pot_final
+                            else:
+                                f_obs_t = torch.as_tensor(
+                                    infos["final_obs"][i], dtype=torch.float32, device=device
                                 ).unsqueeze(0)
-                            with torch.no_grad():
-                                v_boot = float(agent.get_value(f_obs_t, f_priv_t).item())
-                            reward_boot[i] += cfg.gamma * v_boot
+                                f_priv_t = None
+                                if priv_dim > 0 and "privileged_obs" in final_info:
+                                    f_priv_t = torch.as_tensor(
+                                        final_info["privileged_obs"][i],
+                                        dtype=torch.float32,
+                                        device=device,
+                                    ).unsqueeze(0)
+                                with torch.no_grad():
+                                    v_boot = float(agent.get_value(f_obs_t, f_priv_t).item())
+                                reward_boot[i] += cfg.gamma * v_boot
 
                         # 记录完整回合指标
                         ev = str(final_info["event"][i]) if "event" in final_info else "unknown"
@@ -1531,6 +1588,8 @@ def train_ppo(
                     actor_loss.backward()
                     nn.utils.clip_grad_norm_(actor_params, cfg.max_grad_norm)
                     actor_optimizer.step()
+                    if agent._min_log_std > -2.5:
+                        agent.clamp_actor_logstd_()
 
                     if est_optimizer is not None and est_loss_to_step is not None:
                         est_optimizer.zero_grad()
@@ -1611,7 +1670,10 @@ def train_ppo(
             writer.add_scalar("charts/stage_idx", stage_idx, global_step)
             writer.add_scalar("charts/dr_scale", cur_dr_scale, global_step)
             writer.add_scalar("charts/sps", sps, global_step)
-            cur_std = float(torch.exp(torch.clamp(agent.actor_logstd, -2.5, 0.5)).mean().item())
+            cur_std = float(
+                torch.exp(torch.clamp(agent.actor_logstd, agent._min_log_std, 0.5)).mean().item()
+            )
+            cur_min_std = float(np.exp(agent._min_log_std))
             writer.add_scalar("losses/policy_loss", last_pg_loss, global_step)
             writer.add_scalar("losses/value_loss", last_v_loss, global_step)
             writer.add_scalar("losses/value_mae_raw", last_v_mae_raw, global_step)
@@ -1661,6 +1723,7 @@ def train_ppo(
                 "critic_lr": critic_lr_now,
                 "ent_coef": ent_now,
                 "action_std": cur_std,
+                "min_action_std": cur_min_std,
                 "sps": sps,
             }
             if sum_aux_mae_vec is not None:
@@ -1685,6 +1748,9 @@ def train_ppo(
                 "aux_target_mode": env_aux_target_mode,
                 "aux_target_names": list(aux_target_names),
                 "explicit_est_dim": int(agent.actor.est_out_dim),
+                "pre_final_min_std": float(cfg.pre_final_min_std),
+                "timeout_credit_mode": str(cfg.timeout_credit_mode).lower().strip(),
+                "skip_val_ineligible": bool(cfg.skip_val_ineligible),
             }
 
             if cfg.val_interval_updates <= 0:
@@ -1729,87 +1795,92 @@ def train_ppo(
             if val_env is not None and (
                 update % cfg.val_interval_updates == 0 or update == num_updates
             ):
-                val_stats = _evaluate_fixed_val(
-                    val_env=val_env,
-                    agent=agent,
-                    device=device,
-                    sea_state_counts=cfg.val_sea_state_counts,
-                    val_seed_base=cfg.val_seed_base,
-                )
-                val_sr = float(val_stats["val_success_rate"])
-                val_crash = float(val_stats["val_crash_rate"])
-                val_ret = float(val_stats["val_mean_return"])
-                val_dist = float(val_stats["val_terminal_dist_m"])
-                val_max_fender = float(val_stats["val_max_fender_force_n"])
-                val_episodes = int(val_stats["val_episodes"])
-                val_score = val_sr * 1000.0 + val_ret - 20.0 * val_crash
-
-                writer.add_scalar("val/success_rate", val_sr, global_step)
-                writer.add_scalar("val/crash_rate", val_crash, global_step)
-                writer.add_scalar("val/mean_return", val_ret, global_step)
-                writer.add_scalar("val/terminal_dist_m", val_dist, global_step)
-
                 progress_frac = float(update) / float(max(1, num_updates))
                 in_final_stage = stage_idx + 1 >= len(cfg.curriculum_stages)
                 eligible_for_best = (
                     progress_frac >= float(cfg.val_min_progress) and in_final_stage
                 ) or (update == num_updates and best_val_score == -float("inf"))
 
-                is_best = eligible_for_best and (val_score > best_val_score)
-                if is_best:
-                    best_val_score = val_score
-                    meta = {
-                        **cfg.extra_meta,
-                        **base_env_meta,
-                        "exp_name": cfg.exp_name,
-                        "stage": current_stage,
-                        "global_step": global_step,
-                        "success_rate": succ_rate,
-                        "mean_return": mean_ret,
-                        "explained_var": explained_var,
-                        "use_privileged_critic": cfg.use_privileged_critic,
-                        "privileged_dim": priv_dim,
-                        "selection": "fixed_val",
-                        "val_success_rate": val_sr,
-                        "val_crash_rate": val_crash,
-                        "val_mean_return": val_ret,
-                        "val_terminal_dist_m": val_dist,
-                        "val_max_fender_force_n": val_max_fender,
-                        "val_episodes": val_episodes,
-                        "val_min_progress": float(cfg.val_min_progress),
-                    }
-                    _save_best_checkpoints(save_root, agent, meta)
-
-                val_history.append(
-                    {
-                        "update": update,
-                        "global_step": global_step,
-                        "stage": current_stage,
-                        "dr_scale": cur_dr_scale,
-                        "val_success_rate": val_sr,
-                        "val_crash_rate": val_crash,
-                        "val_mean_return": val_ret,
-                        "val_terminal_dist_m": val_dist,
-                        "val_max_fender_force_n": val_max_fender,
-                        "val_episodes": val_episodes,
-                        "val_score": val_score,
-                        "eligible_for_best": eligible_for_best,
-                        "is_best": is_best,
-                    }
-                )
-                if verbose:
-                    if is_best:
-                        best_tag = " | BEST*"
-                    elif not eligible_for_best:
-                        best_tag = " | (warmup)"
-                    else:
-                        best_tag = ""
-                    print(
-                        f"  [Val  Upd {update:3d}/{num_updates} | step {global_step:7d}] "
-                        f"sr={val_sr*100:5.1f}% | crash={val_crash*100:4.1f}% | "
-                        f"ret={val_ret:6.2f} | dist={val_dist:4.2f}m{best_tag}",
-                        flush=True,
+                if cfg.skip_val_ineligible and (not eligible_for_best) and (update != num_updates):
+                    val_stats = None
+                else:
+                    val_stats = _evaluate_fixed_val(
+                        val_env=val_env,
+                        agent=agent,
+                        device=device,
+                        sea_state_counts=cfg.val_sea_state_counts,
+                        val_seed_base=cfg.val_seed_base,
                     )
+
+                if val_stats is not None:
+                    val_sr = float(val_stats["val_success_rate"])
+                    val_crash = float(val_stats["val_crash_rate"])
+                    val_ret = float(val_stats["val_mean_return"])
+                    val_dist = float(val_stats["val_terminal_dist_m"])
+                    val_max_fender = float(val_stats["val_max_fender_force_n"])
+                    val_episodes = int(val_stats["val_episodes"])
+                    val_score = val_sr * 1000.0 + val_ret - 20.0 * val_crash
+
+                    writer.add_scalar("val/success_rate", val_sr, global_step)
+                    writer.add_scalar("val/crash_rate", val_crash, global_step)
+                    writer.add_scalar("val/mean_return", val_ret, global_step)
+                    writer.add_scalar("val/terminal_dist_m", val_dist, global_step)
+
+                    is_best = eligible_for_best and (val_score > best_val_score)
+                    if is_best:
+                        best_val_score = val_score
+                        meta = {
+                            **cfg.extra_meta,
+                            **base_env_meta,
+                            "exp_name": cfg.exp_name,
+                            "stage": current_stage,
+                            "global_step": global_step,
+                            "success_rate": succ_rate,
+                            "mean_return": mean_ret,
+                            "explained_var": explained_var,
+                            "use_privileged_critic": cfg.use_privileged_critic,
+                            "privileged_dim": priv_dim,
+                            "selection": "fixed_val",
+                            "val_success_rate": val_sr,
+                            "val_crash_rate": val_crash,
+                            "val_mean_return": val_ret,
+                            "val_terminal_dist_m": val_dist,
+                            "val_max_fender_force_n": val_max_fender,
+                            "val_episodes": val_episodes,
+                            "val_min_progress": float(cfg.val_min_progress),
+                        }
+                        _save_best_checkpoints(save_root, agent, meta)
+
+                    val_history.append(
+                        {
+                            "update": update,
+                            "global_step": global_step,
+                            "stage": current_stage,
+                            "dr_scale": cur_dr_scale,
+                            "val_success_rate": val_sr,
+                            "val_crash_rate": val_crash,
+                            "val_mean_return": val_ret,
+                            "val_terminal_dist_m": val_dist,
+                            "val_max_fender_force_n": val_max_fender,
+                            "val_episodes": val_episodes,
+                            "val_score": val_score,
+                            "eligible_for_best": eligible_for_best,
+                            "is_best": is_best,
+                        }
+                    )
+                    if verbose:
+                        if is_best:
+                            best_tag = " | BEST*"
+                        elif not eligible_for_best:
+                            best_tag = " | (warmup)"
+                        else:
+                            best_tag = ""
+                        print(
+                            f"  [Val  Upd {update:3d}/{num_updates} | step {global_step:7d}] "
+                            f"sr={val_sr*100:5.1f}% | crash={val_crash*100:4.1f}% | "
+                            f"ret={val_ret:6.2f} | dist={val_dist:4.2f}m{best_tag}",
+                            flush=True,
+                        )
 
             # 满足晋级阈值 -> 自动切入下一课程阶段并清空当前阶段统计窗
             if (
@@ -1854,6 +1925,9 @@ def train_ppo(
             "aux_target_mode": env_aux_target_mode,
             "aux_target_names": list(aux_target_names),
             "explicit_est_dim": int(agent.actor.est_out_dim),
+            "pre_final_min_std": float(cfg.pre_final_min_std),
+            "timeout_credit_mode": str(cfg.timeout_credit_mode).lower().strip(),
+            "skip_val_ineligible": bool(cfg.skip_val_ineligible),
             "exp_name": cfg.exp_name,
             "stage": current_stage,
             "global_step": global_step,
