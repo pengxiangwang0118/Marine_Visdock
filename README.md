@@ -1,37 +1,85 @@
 # Marine_Visdock
 
-基于 MuJoCo 的波浪扰动下无人船（Otter USV）特权强化学习自主靠泊控制研究。
+**Asymmetric Privileged Reinforcement Learning (`AP-PPO`) for Autonomous USV Berthing under Wave & Current Disturbances in MuJoCo 6-DOF**
 
-## 运行环境
+基于 MuJoCo 6-DOF 的波浪与海流扰动下无人船（Otter USV）非对称特权强化学习自主靠泊控制框架。
 
-- Conda 环境：`visdock`（Python 3.12，`E:\wpxpackage\anaconda\envs\visdock`）
-- 核心依赖：`mujoco`、`gymnasium`、`torch`（CUDA）、`numpy`、`scipy`、`matplotlib`、`opencv-python`、`tensorboard`、`pyyaml`、`pandas`、`tqdm`、`pytest`
+---
 
-```powershell
-conda activate visdock
-pytest
-```
+## Highlights
 
-## 目录结构
+- **High-Fidelity 6-DOF Marine Physics (`src/marine_visdock/physics/`)**: Couples Fossen 6-DOF rigid-body hydrodynamics, dual-thruster dynamics, multi-sea-state wave & current disturbances, and elastic dock fender collision modeling in MuJoCo.
+- **Asymmetric Privileged PPO (`AP-PPO`, `src/marine_visdock/algos/`)**:
+  - **Training-time Privileged Critic**: Accesses ground-truth hydrodynamic disturbances and environmental states to stabilize value estimation and reduce gradient variance.
+  - **Zero-Privileged Deployment Actor**: Operates strictly on noisy onboard RTK-GNSS / MEMS-IMU history windows with an auxiliary implicit physical estimator — verified with zero-privilege decoupling tests.
+- **Curriculum Learning & Domain Randomization (`src/marine_visdock/envs/`)**: Progressive multi-sea-state training curriculum coupled with physical parameter randomization (mass/payload, thruster degradation, wave/current regimes).
+- **Rigorous Paired Monte Carlo Evaluation (`src/marine_visdock/eval/`)**: Evaluates across **7 sea-state & out-of-distribution (OOD) scenarios × 100 paired episodes = 4,900 episodes** under realistic sensor noise.
+- **3D Visualization & Regression Testing (`src/marine_visdock/viz/`, `tests/`)**: Includes offscreen Blender 4.5 3D comparison rendering pipelines and full `pytest` physics/environment/algorithm regression tests.
+
+---
+
+## Benchmark Results (4,900 Paired Monte Carlo Episodes)
+
+Evaluated across 5 in-distribution scenarios (Sea State 0–3, 80 kg full payload) and 2 OOD scenarios (Sea State 4 OOD waves, OOD thruster-degraded vessel), `N = 100` paired episodes per scenario with onboard sensor noise enabled.
+
+### Main Comparison
+
+| Method | Sea 0 | Sea 1 | Sea 2 | Sea 3 | 80kg Load | Sea 4 (OOD) | Degraded (OOD) | In-Dist Avg (%) | OOD Avg (%) | Overall SR (%) | Safe Berthing (%) | Terminal Pos Err (m) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| ILOS-PID | 99.0 | 53.0 | 23.0 | 15.0 | 12.0 | 2.0 | 6.0 | 40.4 | 4.0 | 30.0 | 28.4 | 1.69 |
+| PPO (Calm) | 78.0 | 47.0 | 28.0 | 15.0 | 16.0 | 3.0 | 13.0 | 36.8 | 8.0 | 28.6 | 24.0 | 1.31 |
+| PPO (Standard) | 99.0 | 99.0 | 90.0 | 74.0 | 89.0 | 30.0 | 63.0 | 90.2 | 46.5 | 77.7 | 63.4 | 0.71 |
+| **AP-PPO (Ours)** | **98.0** | **97.0** | **94.0** | **86.0** | **89.0** | **39.0** | **75.0** | **92.8** | **57.0** | **82.6** | **68.3** | **0.59** |
+
+> **Safe Berthing Rate** strictly measures episodes that achieve stable berthing with peak fender contact force `<= 180 N` and zero hard dock collisions. On OOD scenarios, `AP-PPO` improves success rate by **+10.5 pp** over standard PPO (`57.0%` vs `46.5%`).
+
+### Ablation Study (All 7 Scenarios Average)
+
+| Variant | Overall SR (%) | OOD Avg (%) | Safe Berthing (%) | Crash / Loss Rate (%) | Terminal Pos Err (m) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **AP-PPO (Full)** | **82.6** | **57.0** | **68.3** | **14.9** | **0.59** |
+| AP-PPO (w/o Aux) | 79.4 | 53.5 | 62.3 | 18.4 | 0.67 |
+| AP-PPO (w/o Hist.) | 74.1 | 52.5 | 57.7 | 23.7 | 0.88 |
+| AP-PPO (w/o DR) | 81.1 | 50.5 | 70.9 | 14.0 | 0.58 |
+
+---
+
+## Repository Structure
 
 ```text
 Marine_Visdock/
-├── assets/                   # MuJoCo MJCF 场景文件与 3D 船体/泊位网格
-├── configs/                  # YAML 物理参数、海况工况与训练超参数配置
-├── docs/                     # 论文术语、配色与图表出版规范（PAPER_STYLE_GUIDE.md）
-├── paper/                    # 论文写作与答辩专用工作区（英文统一命名：manuscript / references / figures / tables / media / defense）
-├── scripts/                  # 可执行入口脚本（开环验收、训练、评测、录视频、绘图）
+├── assets/                   # MuJoCo MJCF scenes and 3D USV / berth meshes
+├── configs/                  # YAML physics, sea-state, and RL hyperparameter configs
+├── scripts/                  # Training, open-loop verification, benchmarking, plotting & rendering entrypoints
 ├── src/marine_visdock/
-│   ├── physics/              # 模块一：Otter USV 6-DOF Fossen 水动力、推进器、波浪/海流与护舷力
-│   ├── envs/                 # 模块二：Gymnasium 靠泊环境、奖励、课程学习与域随机化
-│   ├── algos/                # 模块三：AP-PPO 非对称特权近端策略优化、普通 PPO 基线与 ILOS-PID
-│   ├── eval/                 # 模块四：多海况与 OOD 成对蒙特卡洛评测与统计汇总
-│   └── viz/                  # 模块五：三维动态波浪离屏渲染对比视频与顶刊图表绘制
-├── tests/                    # pytest 物理、环境、算法与兼容回归测试
-├── runs/                     # 训练权重、评测报表与历史归档（Git 忽略；含 models / benchmarks / physics_checks / videos / archive）
-└── demo_usv_berthing.xml     # 纯交互演示原件（保留不动）
+│   ├── physics/              # 6-DOF Fossen hydrodynamics, thrusters, wave/current & fender contact
+│   ├── envs/                 # Gymnasium berthing env, reward shaping, curriculum & domain randomization
+│   ├── algos/                # AP-PPO (asymmetric privileged PPO), standard PPO baseline & ILOS-PID
+│   ├── eval/                 # Paired multi-sea-state & OOD Monte Carlo evaluation harness
+│   └── viz/                  # Offscreen 3D rendering and scientific plotting tools
+├── tests/                    # pytest regression suite (physics, env, RL smoke, benchmark, viz)
+├── demo_usv_berthing.xml     # Standalone interactive MuJoCo scene
+└── pyproject.toml
 ```
 
-> 注：本地参考 PDF、Word 论文草稿、高清图片与训练权重均保留在 `paper/` 与 `runs/` 目录下，已通过 `.gitignore` 排除在 Git 版本控制之外，既防仓库体积膨胀，也保证切换分支时本地素材绝对安全。
->
-> 未来若需开展多种子重训或 Google Cloud 云端并行优化，请切换至专用分支 `exp/retrain-multiseed-gcp` 查看 `retrain_kit/HANDOFF_RETRAIN_MULTISEED.md`。
+---
+
+## Quick Start
+
+```bash
+# Python 3.12 recommended
+pip install -e .
+
+# Run full regression test suite
+pytest
+
+# Train AP-PPO agent
+python scripts/train_ppo.py
+
+# Run paired multi-sea-state & OOD benchmark
+python scripts/run_benchmark.py
+```
+
+Core dependencies: `mujoco`, `gymnasium`, `torch` (CUDA), `numpy`, `scipy`, `matplotlib`, `opencv-python`, `tensorboard`, `pyyaml`, `pandas`, `tqdm`, `pytest`.
+
+> Note: Large model checkpoints and private manuscript/defense drafts are excluded via `.gitignore` to keep the repository lightweight and focused on reproducible simulation, RL algorithms, and evaluation code.
